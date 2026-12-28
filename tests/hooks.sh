@@ -48,6 +48,30 @@ bash_cmd 'git diff --staged' 0
 bash_cmd 'curl https://example.com/health' 0
 edit_path '/proj/apps/api/src/index.ts' 0
 
+# --- verification gate (Stop)
+REPO=$(mktemp -d "${TMPDIR:-/tmp}/ccs-gate.XXXXXX")
+git -C "$REPO" init -q
+T=specs/001-x/tasks/T001
+mkdir -p "$REPO/.ccs" "$REPO/$T"
+echo "$T" > "$REPO/.ccs/active"
+printf -- '- **Status:** APPROVED\n' > "$REPO/$T/01-plan.md"
+gate() { # $1=expected-exit $2=label
+  cd "$REPO" && check stop-require-verification.sh '{}' "$1" "gate: $2"; cd "$ROOT"
+}
+gate 2 'active and unverified'
+echo "$T" > "$REPO/.ccs/handoff"
+gate 0 'handed off by standalone testplan/implement'
+echo specs/other > "$REPO/.ccs/handoff"
+gate 2 'handoff for a different task'
+echo "$T" > "$REPO/.ccs/handoff"
+printf 'VERDICT: FAIL\n' > "$REPO/$T/04-verification.md"
+touch -t 202001010000 "$REPO/$T/04-verification.md"
+gate 0 'handoff newer than an old FAIL verdict'
+touch -t 202001010000 "$REPO/.ccs/handoff"
+touch "$REPO/$T/04-verification.md"
+gate 2 'FAIL verdict newer than the handoff'
+rm -rf "$REPO"
+
 rm -f "$CLAUDE_HOOK_LOG"
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

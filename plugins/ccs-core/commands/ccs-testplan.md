@@ -6,6 +6,8 @@ Produce the test plan for the active work item.
 
 ## 1. Load
 
+Run `rm -f .ccs/handoff` first.
+
 Read `.ccs/active` for the task directory (`<task-dir>`), then read `<task-dir>/01-plan.md`.
 
 If `Status:` is not `APPROVED`, stop and say the plan has not been approved yet.
@@ -101,4 +103,9 @@ verification stage cannot prove automatically.>
 ## 6. Report
 
 State in chat: how many ACs, how many checks, which are automated vs manual, and the red-first
-result. Then stop. Do not implement.
+result.
+
+If the user ran this command directly (not as a step of `/ccs-work`), write `<task-dir>` (and nothing
+else) to `.ccs/handoff`, so the Stop hook lets you hand back before verification. Inside `/ccs-work`, do not.
+
+Then stop. Do not implement.

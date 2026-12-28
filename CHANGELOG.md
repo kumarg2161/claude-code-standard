@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/). All four plugins share one versio
 
 ## [Unreleased]
 
+### Fixed
+- **Stop hook blocked standalone `ccs-testplan` and `ccs-implement`**: both are meant to stop before verification. They now
+  write `.ccs/handoff`, which the hook honours until a newer verdict exists. `ccs-work` is still gated. Hook tests added.
+
 ## [0.1.1] - 2026-11-14
 
 ### Fixed

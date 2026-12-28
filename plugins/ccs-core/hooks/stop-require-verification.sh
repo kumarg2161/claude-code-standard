@@ -17,6 +17,11 @@
 # Escape hatches (both are deliberate, both leave a trace):
 #   - /ccs-work-abandon    removes the active marker
 #   - touch <task-dir>/.abandoned
+#
+# Handoff: /ccs-testplan and /ccs-implement, run on their own, end before verification
+# by design. They write the task directory to .ccs/handoff, which allows the stop until
+# a newer 04-verification.md exists. Both remove the marker when they start, so inside
+# /ccs-work (which never writes it) the gate still applies.
 
 set -uo pipefail
 
@@ -76,6 +81,13 @@ block() {
 
 # A plan awaiting approval is a legitimate stopping point — that IS the gate.
 if [ -f "$PLAN" ] && grep -qE '^- \*\*Status:\*\* *AWAITING-APPROVAL' "$PLAN" 2>/dev/null; then
+  exit 0
+fi
+
+# A standalone testplan/implement handed back to the user. A verdict newer than the
+# handoff supersedes it.
+HANDOFF="$ROOT/.ccs/handoff"
+if [ -f "$HANDOFF" ] && [ "$(tr -d '[:space:]' < "$HANDOFF")" = "$SLUG" ] && ! [ "$VERIFY" -nt "$HANDOFF" ]; then
   exit 0
 fi
 
