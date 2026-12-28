@@ -5,6 +5,8 @@ versions follow [SemVer](https://semver.org/). All four plugins share one versio
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-28
+
 ### Fixed
 - **Stop hook blocked standalone `ccs-testplan` and `ccs-implement`**: both are meant to stop before verification. They now
   write `.ccs/handoff`, which the hook honours until a newer verdict exists. `ccs-work` is still gated. Hook tests added.
@@ -44,6 +46,7 @@ First release of the plugin layout. Replaces the installer-based `base/` + `pipe
 - Not yet run on a real TypeScript/React/Expo monorepo, a real GitHub PR, the Codex reviewer, the marketplace install flow,
   the launchd template, or native Windows. See README "Status".
 
-[Unreleased]: https://github.com/kumarg2161/claude-code-standard/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/kumarg2161/claude-code-standard/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/kumarg2161/claude-code-standard/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/kumarg2161/claude-code-standard/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kumarg2161/claude-code-standard/releases/tag/v0.1.0
