@@ -29,7 +29,8 @@ fi
 
 MSG="Potential secrets detected in the working tree:
 ${OUT}
-Redact these or move them to environment variables before committing."
+Redact these or move them to environment variables before committing. For a false positive, add
+'pragma: allowlist secret' to the line."
 
 if command -v jq >/dev/null 2>&1; then
   jq -nc --arg m "$MSG" '{systemMessage:$m}'

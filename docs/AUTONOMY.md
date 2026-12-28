@@ -4,7 +4,7 @@
 pushes nothing; a person raises the PR. This page lists every
 guardrail, **what enforces it**, and **where it is tested**. "Enforced by the runner" means a script
 does it, so no model can talk its way past it. "Enforced by the harness" means Claude Code's
-permission system or a hook does it. "Instruction only" means the model is asked to behave and
+permission system or a hook does it: it stops the direct command, not every way of reaching the same effect. "Instruction only" means the model is asked to behave and
 nothing stops it. Those are marked, because they are the weak ones.
 
 ## The shape of a run
@@ -28,9 +28,27 @@ approved spec (committed on base)
 later, with you present: /ccs-core:ccs -> summary -> you confirm -> ccs-pr.mjs pushes the batch and opens one PR
 ```
 
+## Containment
+
+`bin/ccs-contain.mjs` is the way to run unattended. Permission rules cannot contain a run by themselves: sessions may run
+`node` and the test suite, so code written by an agent can do whatever the user running it can do.
+
+| In the container | Not in the container |
+|---|---|
+| Its own clone, made from a git bundle of the base and `ccs/*` branches | Your repository folder, home folder, SSH keys, cloud and `gh` logins |
+| The plugins, read-only | Your Claude login and settings |
+| A model credential, and any variable you list in `passEnv` | Every other variable |
+| A network that reaches the Anthropic API, the npm registry and your `--egress` hosts | Everything else, including `github.com` |
+
+Coming back, the host takes only `ccs/*` branches, the ledger, logs and batch state. A branch you changed or checked out
+meanwhile is not overwritten. **What this does not do:** code inside can read the model credential and the repository,
+and can send them to an allowed host; use a credential with a spend limit. The commits themselves are still untrusted
+until you review them. Interactive work is not contained. `ccs-run.mjs` refuses to run outside the container without
+`--allow-host`.
+
 ## Batch rules
 
-- **Joins the batch:** no failed, blocked or unfinished task, gate green, review APPROVED. Human tasks, and tasks that depend
+- **Joins the batch:** no failed, blocked or unfinished task, gate green, no change to how code is tested, review APPROVED. Human tasks, and tasks that depend
   on them, do not count against a feature. They are listed in the report and the PR, and the reviewer is told about them.
 - **Left out:** everything else, including a feature cut short by time or budget. The next run brings its branch up to date with
   the batch and continues. If nothing changed since its review, it is not reviewed again.
@@ -55,14 +73,19 @@ later, with you present: /ccs-core:ccs -> summary -> you confirm -> ccs-pr.mjs p
 | One worktree and branch per feature, plus one for the batch; the base branch never moves | Runner (`git worktree add -b ccs/...`) | Tested: `main` SHA unchanged, main checkout files untouched, `git status` clean. |
 | A run pushes nothing and never calls `gh` | Runner (it has no push or PR code), plus deny rules for the model | Tested: no `ccs/*` branch on origin and no `gh` call after a run. |
 | Only a `ccs/batch-*` branch can be pushed; never the base; never force; never merged | `ccs-pr.mjs`, run only after you confirm | Tested: another branch name is refused; a merged batch is not raised again. The confirmation in `/ccs` is **instruction only**. |
-| The model never pushes, never calls `gh`, never merges | Harness: `permissions.deny` in `templates/run-settings.json` (`git push*`, `gh *`, `git merge*`, `git branch*` ...) plus the hook | `--permission-prompts none` means anything not allowed is **denied**, never queued for a human. |
+| The model is not meant to push, call `gh` or merge | Harness: `permissions.deny` in `templates/run-settings.json` (`git push*`, `gh *`, `git merge*`, `git branch*` ...) plus the hook | These match the plain commands. A form such as `git -C . push`, or a script run by `node`, gets past them. What prevents a push in a contained run is that there is no GitHub login and no route to GitHub. |
 | No installs, no `npx`/`dlx`, no `curl`/`wget`, no cloud/docker/eas | Harness deny list; the Bash guard also asks on `npx` | A new dependency is a human decision. The runner installs from the lockfile itself, once. |
 | Hooks stay on | Runner never passes `--bare` (bare skips hooks) | Tested: no call carries `--bare`. Plugin hooks: Bash guard, sensitive-file guard, secret scan on commit and on Stop, verification gate. |
 | Bash guard works on macOS | Fixed: it used bash-4 syntax and **failed open on bash 3.2** | `tests/hooks.sh` runs under `/bin/bash` and asserts exit 2 on dangerous commands. |
-| Database and cloud variables do not reach sessions or gate commands | Runner (`bin/lib/env.mjs`) | `DATABASE_*`, `PG*`, `REDIS_*`, `MONGO*`, `AWS_*`, `GOOGLE_*`, `AZURE_*`, `GH_TOKEN` and similar. If a test needs one, list its name in `.claude/ccs-run.json` under `passEnv`. The variables of your model provider (Bedrock, Vertex, Foundry) are kept for sessions. Dependency install keeps your full environment. Tested. |
+| Only approved variables reach sessions and gate commands | Runner (`bin/lib/env.mjs`) | `PATH`, `HOME`, locale, proxy, Node and package-manager settings; sessions also get the model provider's. Anything else a test needs goes in `.claude/ccs-run.json` under `passEnv`. The ledger records removed names, never values. Dependency install keeps the full environment except the model credential. Tested. |
 | Destructive Prisma and Drizzle commands | Bash guard | `prisma migrate reset`, `prisma db push`, `drizzle-kit push/drop`. A `package.json` script that wraps one is **not** seen. Tested. |
 | One run at a time per repository | Runner (`.ccs/run.lock`) | A lock left by a killed run is taken over. Tested. |
-| A red gate is repaired or reported | Runner | The failing output goes to a fresh fix session before any review, within `--review-rounds`. Tested. |
+| A red gate is repaired or reported | Runner | The failing output goes to a fresh fix session before any review, within `--review-rounds`. Not for a feature that cannot join the batch anyway. Tested. |
+| A changed component needs a test command | Runner | A lint or typecheck alone does not pass. It checks that a command ran, not that it tests the change. Tested. |
+| Changed test scripts, runner config, `verify.json` or deleted tests need a person | Runner | Left out until `--accept-test-changes NNN`. Edits **inside** a test file, such as removed assertions, are not detected: read them in the PR. Tested. |
+| Unreadable task lines stop the feature | Runner and `ccs-lint` | A checkbox line that is not a task, or a task without `deps:`. Tested. |
+| A rejected commit is not ignored | Runner | The feature is left out with git's message. Hooks are never skipped. Tested. |
+| Outages do not count as failures | Runner | Retries after 1, 5 and 15 minutes, within `--until`. Recognised from the CLI's error text, so a new wording could be missed. Tested with a fake. |
 | Unattended permissions are not widened by your personal settings | Runner passes `--setting-sources project,local` | Add `--user-settings` to opt back in. Deny rules beat allow rules from any source regardless. |
 | Fresh context per task, per fix, per review | Runner (new `claude -p`, no `--resume`/`--continue`) | Tested. Reviews also pass `--no-session-persistence`. |
 | Reviewer never sees implementer notes | Runner: prompt excludes `specs/*/tasks/**`, review session denies `Read(**/specs/**/tasks/**)` | Deny rules on Read are best-effort for Grep/Glob. The prompt also forbids it. |
@@ -100,6 +123,5 @@ unattended; those checks are `MANUAL` and show up under "Not proven" in the repo
 - **`--setting-sources project,local`** skips your user settings, so the runner passes each plugin with `--plugin-dir`:
   sibling `ccs-*` folders of a checkout, and enabled `ccs-*` plugins from `claude plugin list --json`. The run prints
   what it loaded and records it in the ledger.
-- **Credential files are still readable.** Database and cloud *variables* are removed from the environment, but code run by
-  an agent can read files your user can read, such as `~/.aws/credentials`. Do not run unattended on a machine or account
-  that holds production access.
+- **A run with `--allow-host` is not contained.** Code run by an agent can read and send anything your user can, including
+  `~/.aws/credentials` and your GitHub login. Use `ccs-contain.mjs`, or a machine and account that hold nothing you care about.

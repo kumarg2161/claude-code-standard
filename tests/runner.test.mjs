@@ -8,58 +8,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readLedger } from '../plugins/ccs-core/bin/lib/ledger.mjs';
 import { summarize } from '../plugins/ccs-core/bin/lib/summarize.mjs';
-
-const here = dirname(fileURLToPath(import.meta.url));
-const RUN = join(here, '../plugins/ccs-core/bin/ccs-run.mjs');
-const PR = join(here, '../plugins/ccs-core/bin/ccs-pr.mjs');
-const FAKE = join(here, 'fixtures/fake-claude.mjs');
-const GHDIR = mkdtempSync(join(tmpdir(), 'fakegh-')); 
-writeFileSync(join(GHDIR, 'gh'), `#!/bin/sh\nexec node ${join(here, 'fixtures/fake-gh.mjs')} "$@"\n`); chmodSync(join(GHDIR, 'gh'), 0o755);
-
-const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
-const TASKS = `# Tasks: Demo
-## Phase 1: Setup
-- [ ] T001 [setup] [shared] Scaffold
-      AC: AC-1.1 ok | check: npm run test
-      deps: none        autonomy: auto
-## Phase 3: User Story 1 (P1)
-- [ ] T002 [US1] [api] Add endpoint
-      AC: AC-2.1 ok | check: npm run test
-      AC: AC-2.2 (negative) health still ok | check: npm run test
-      deps: T001        autonomy: auto
-- [ ] T003 [US1] [web] Signup form
-      AC: AC-3.1 renders | check: npm run test
-      deps: T002        autonomy: human (reason: visual design)
-- [ ] T004 [US1] [api] After the form
-      AC: AC-4.1 ok | check: npm run test
-      deps: T003        autonomy: auto
-`;
-
-function makeRepo({ tasks = TASKS, status = 'APPROVED', withOrigin = false } = {}) {
-  const d = mkdtempSync(join(tmpdir(), 'ccs-e2e-')); 
-  g(d, 'init', '-q', '-b', 'main'); g(d, 'config', 'user.email', 't@t'); g(d, 'config', 'user.name', 't');
-  writeFileSync(join(d, 'package.json'), JSON.stringify({ name: 'demo', scripts: { test: 'node test.js' } }));
-  writeFileSync(join(d, 'test.js'), 'process.exit(0)\n');
-  mkdirSync(join(d, '.specify/memory'), { recursive: true }); writeFileSync(join(d, '.specify/memory/constitution.md'), '# Constitution\n');
-  mkdirSync(join(d, 'specs/001-demo/contracts'), { recursive: true });
-  writeFileSync(join(d, 'specs/001-demo/spec.md'), `# Feature Spec: Demo feature\n\n- **Status:** ${status}\n- **FR-001:** MUST do it\n`);
-  writeFileSync(join(d, 'specs/001-demo/plan.md'), '# Plan\n'); writeFileSync(join(d, 'specs/001-demo/tasks.md'), tasks);
-  g(d, 'add', '-A'); g(d, 'commit', '-q', '-m', 'init');
-  let origin = null;
-  if (withOrigin) { origin = mkdtempSync(join(tmpdir(), 'ccs-origin-')); g(origin, 'init', '-q', '--bare', '-b', 'main'); g(d, 'remote', 'add', 'origin', origin); g(d, 'push', '-q', 'origin', 'main'); }
-  return { d, origin };
-}
-
-function runner(repo, extra = [], env = {}) {
-  const logs = { claude: join(repo, '..', `claude-${Date.now()}.log`), gh: join(repo, '..', `gh-${Date.now()}.log`) };
-  const p = spawn('node', [RUN, '--repo', repo, '--claude-bin', FAKE, '--no-install', '--no-auto-plugin-dirs', ...extra], {
-    cwd: repo, env: { ...process.env, PATH: `${GHDIR}:${process.env.PATH}`, FAKE_LOG: logs.claude, FAKE_GH_LOG: logs.gh, ...env } });
-  let out = ''; p.stdout.on('data', x => out += x); p.stderr.on('data', x => out += x);
-  const done = new Promise(r => p.on('close', code => r({ code, out })));
-  return { p, done, logs };
-}
-const ledgerOf = repo => { const runs = join(repo, '.ccs/runs'); const id = readdirSync(runs).sort().pop(); return readLedger(join(runs, id, 'ledger.jsonl')); };
-const statusOf = (s, id) => s.features[0].tasks.find(t => t.id === id);
+import { scrubEnv } from '../plugins/ccs-core/bin/lib/env.mjs';
+import { here, RUN, PR, FAKE, GHDIR, g, TASKS, ALL_AUTO, callsOf, oneTask, run, feature, inBranch, ledgerOf, statusOf, makeRepo, runner } from './helpers.mjs';
 
 test('happy path: isolation, per-task commits, human + dependent skipped, review, report, main untouched', async () => {
   const { d } = makeRepo(); const mainHead = g(d, 'rev-parse', 'main');
@@ -156,10 +106,6 @@ test('fix loop: CHANGES-REQUIRED -> fresh fix session -> re-review in a new sess
   assert.equal(reviews.length, 2); for (const c of reviews) { assert.ok(!c.argv.includes('--resume') && !c.argv.includes('--continue')); assert.ok(c.argv.includes('--no-session-persistence')); }
 });
 
-const callsOf = file => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse) : []);
-const ALL_AUTO = TASKS.replace('autonomy: human (reason: visual design)', 'autonomy: auto');
-const oneTask = id => `# Tasks\n## Phase 1: Setup\n- [ ] ${id} [setup] [shared] Work ${id}\n      AC: AC-1.1 ok | check: npm run test\n      deps: none        autonomy: auto\n`;
-
 // Adds APPROVED features to the base branch. Task ids are unique so the fake claude can be steered per feature.
 function addFeatures(d, list) {
   for (const [name, id, depends = 'none'] of list) {
@@ -169,9 +115,6 @@ function addFeatures(d, list) {
   }
   g(d, 'add', '-A'); g(d, 'commit', '-q', '-m', 'approve specs');
 }
-const run = (d, id, env = {}) => runner(d, ['--budget-usd', '20', '--run-id', id], env);
-const feature = (d, name) => summarize(ledgerOf(d)).features.find(f => f.feature === name);
-const inBranch = (d, ref, path) => { try { g(d, 'cat-file', '-e', `${ref}:${path}`); return true; } catch { return false; } };
 const pr = (repo, args = [], env = {}) => {
   const log = join(repo, '..', `gh-pr-${Math.random().toString(36).slice(2)}.log`);
   const p = spawn('node', [PR, '--repo', repo, ...args], { cwd: repo, env: { ...process.env, PATH: `${GHDIR}:${process.env.PATH}`, FAKE_GH_LOG: log, ...env } });
@@ -310,15 +253,18 @@ test('gate: a gate that stays red stops after --review-rounds fixes, and a re-ru
   assert.ok(callsOf(second.logs.claude).some(c => c.prompt.startsWith('CCS-RUN-FIX')), 'the left-out feature is not stuck');
 });
 
-test('env: database and cloud variables reach neither sessions nor the gate, unless the project passes them', async () => {
+test('env: unlisted variables reach neither sessions nor the gate, unless the project passes them', async () => {
   const d = gateRepo("process.exit(process.env.DATABASE_URL || !process.env.PASSED_DB_URL ? 1 : 0)\n");
   mkdirSync(join(d, '.claude'), { recursive: true }); writeFileSync(join(d, '.claude/ccs-run.json'), JSON.stringify({ passEnv: ['PASSED_DB_URL'] }));
   g(d, 'add', '-A'); g(d, 'commit', '-qm', 'pass list');
-  const { done, logs } = run(d, 'r1', { DATABASE_URL: 'postgres://prod', AWS_SECRET_ACCESS_KEY: 'x', PASSED_DB_URL: 'postgres://local', CLAUDE_CODE_USE_BEDROCK: '' });
+  const { done, logs } = run(d, 'r1', { DATABASE_URL: 'postgres://prod', AWS_SECRET_ACCESS_KEY: 'x', STRIPE_SECRET_KEY: 'x', ANTHROPIC_API_KEY: 'x', PASSED_DB_URL: 'postgres://local', CLAUDE_CODE_USE_BEDROCK: '' });
   const r = await done; assert.equal(r.code, 0, r.out);
   assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
   for (const c of callsOf(logs.claude)) assert.deepEqual(c.env, ['PASSED_DB_URL'], c.prompt);
-  assert.ok(ledgerOf(d).find(e => e.ev === 'env').removed.includes('DATABASE_URL'));
+  const removed = ledgerOf(d).find(e => e.ev === 'env').removed;
+  for (const k of ['DATABASE_URL', 'STRIPE_SECRET_KEY', 'ANTHROPIC_API_KEY']) assert.ok(removed.includes(k), `${k} must not reach the gate`);
+  const sessions = scrubEnv({ ANTHROPIC_API_KEY: 'x', NODE_AUTH_TOKEN: 'x', NODE_OPTIONS: 'y', JWT_SECRET: 'x' }, { who: 'model' }).env;
+  assert.deepEqual(Object.keys(sessions).sort(), ['ANTHROPIC_API_KEY', 'NODE_OPTIONS']);
 });
 
 test('plugins: an enabled stack pack from the marketplace install is loaded; a disabled one is not', async () => {
@@ -328,7 +274,7 @@ test('plugins: an enabled stack pack from the marketplace install is loaded; a d
   const on = pack('ccs-fake-on'), off = pack('ccs-fake-off');
   const list = [{ id: 'ccs-fake-on@m', enabled: true, installPath: on }, { id: 'ccs-fake-off@m', enabled: false, installPath: off }];
   // no --no-auto-plugin-dirs here: this is the discovery under test
-  const p = spawn('node', [RUN, '--repo', d, '--claude-bin', FAKE, '--no-install'], { env: { ...process.env, FAKE_PLUGINS: JSON.stringify(list) } });
+  const p = spawn('node', [RUN, '--repo', d, '--claude-bin', FAKE, '--no-install', '--allow-host'], { env: { ...process.env, CCS_PASS_ENV: 'FAKE_*', FAKE_PLUGINS: JSON.stringify(list) } });
   assert.equal(await new Promise(res => p.on('close', res)), 0);
   const loaded = ledgerOf(d).find(e => e.ev === 'plugins').loaded;
   assert.ok(loaded.includes('ccs-fake-on')); assert.ok(!loaded.includes('ccs-fake-off'));

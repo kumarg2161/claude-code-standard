@@ -17,7 +17,7 @@ HTML status report. You raise one PR for that branch and merge it yourself.
 
 | Plugin | Role |
 |---|---|
-| `plugins/ccs-core` | Stack-agnostic: the `ccs` entry point, runner (`bin/ccs-run.mjs`), PR script (`bin/ccs-pr.mjs`), reviewer agents, report, safety hooks |
+| `plugins/ccs-core` | Stack-agnostic: the `ccs` entry point, runner (`bin/ccs-run.mjs`, contained by `bin/ccs-contain.mjs`), PR script (`bin/ccs-pr.mjs`), reviewer agents, report, safety hooks |
 | `plugins/ccs-backend-ts` | TypeScript API skills (`ts-backend`, `api-design`, `db-design`), Vitest + supertest recipes |
 | `plugins/ccs-web-react` | React skills, RTL + MSW recipes, opt-in Playwright |
 | `plugins/ccs-mobile-rn` | React Native / Expo skills, jest-expo + RNTL recipes, opt-in Maestro |
@@ -27,7 +27,8 @@ touches nothing in core: see [`docs/STACK-PACKS.md`](docs/STACK-PACKS.md).
 
 ## Install
 
-Requires: Claude Code >= 2.1.3xx (uses `--permission-prompts`), Node >= 20, git, jq, python3; `gh` (authenticated) only to raise the PR.
+Requires: Claude Code >= 2.1.3xx (uses `--permission-prompts`), Node >= 20, git, jq, python3; Docker for unattended runs; `gh`
+(authenticated) only to raise the PR.
 
 ```bash
 # In Claude Code:
@@ -48,6 +49,8 @@ Try it without installing: `claude --plugin-dir plugins/ccs-core --plugin-dir pl
 |---|---|
 | `/ccs-core:ccs <what you want>` | Start a feature or a small fix, or change a project rule |
 | `/ccs-core:ccs` | Resume unfinished work, raise the PR for overnight work, or show status |
+| `/ccs-core:ccs T003 is done` | Check and tick a task only a person could do, so the tasks after it can run |
+| `/ccs-core:ccs why was 002 left out?` | Understand a blocked or left-out feature, record your decision, let the next run retry |
 | `/ccs-core:ccs-overnight` | After approving a feature: preflight, dry run and the command that starts a run |
 | `/ccs-core:ccs-status-report` | Rebuild the report of a run |
 
@@ -60,13 +63,22 @@ The run is a Node script you start in a terminal, not a slash command, because i
 session. `/ccs-core:ccs-overnight` checks readiness and prints the line to run; it can also prepare a macOS launchd schedule.
 
 ```bash
-caffeinate -i node <plugin>/bin/ccs-run.mjs --until 07:00 --budget-usd 40
+caffeinate -i node <plugin>/bin/ccs-contain.mjs --until 07:00 --budget-usd 40
 ```
+
+**The run happens in a container.** It executes code an agent just wrote, so it gets its own clone of the repo, never your
+home folder or logins, and a network that reaches only `api.anthropic.com` and `registry.npmjs.org` (add more with
+`--egress host,host`). Branches and the report come back to your repo when it ends. Start Docker first, and give it a model
+credential: `ANTHROPIC_API_KEY`, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, set in the environment or in a
+private file passed with `--credential-file`. The image holds Node, git, python3, npm, pnpm and yarn; a project that needs
+other tools or services (Bun, Python packages, a database) needs its own additions to `container/Dockerfile`.
+`ccs-run.mjs` runs the same work directly on your machine, only if you pass `--allow-host`.
 
 1. Approved specs are read from the base branch. A batch branch, `ccs/batch-<run-id>`, is cut from it.
 2. Features run one at a time, dependencies first. Each gets a `ccs/NNN-slug` branch and worktree cut from the batch, so it
    can use the code of the features before it.
-3. A feature joins the batch when every task that does not need a person is done, the tests pass and the review is APPROVED.
+3. A feature joins the batch when every task that does not need a person is done, every changed component has a test command
+   and its tests pass, it did not change how code is tested, and the review is APPROVED.
    Otherwise it stays on its own local branch, the report says why, and features that depend on it are skipped.
 4. Nothing is pushed. In the morning `/ccs-core:ccs` shows the batch and, when you confirm, pushes it and opens one PR.
 5. Until that PR is in the base branch, later runs keep adding to the same batch.
@@ -93,10 +105,13 @@ merge a plain pull conflicts on `tasks.md`; use `git pull --no-rebase -X theirs`
 | `--base BRANCH` | Branch to start from and raise the PR against | repo default |
 | `--new-batch` | Starts a new batch from base, leaving the old one in place | off |
 | `--dry-run` | Shows what would run; spends nothing | off |
+| `--accept-test-changes 001` | Accepts that this feature changed test scripts or settings, or deleted tests, after you looked | off |
 | `--model M`, `--review-model M` | Models for the work and the review | Claude's default; review follows `--model` |
 | `--reviewer auto\|claude\|codex` | Who reviews | `auto`: Codex if installed |
 
-Less common: `--repo`, `--no-install`, `--plugin-dir`, `--no-auto-plugin-dirs`, `--user-settings`, `--claude-bin`, `--codex-bin`,
+A rate limit or API outage is waited out (1, 5, then 15 minutes) and does not count against a task.
+
+Less common: `--repo`, `--outage-waits`, `--no-install`, `--plugin-dir`, `--no-auto-plugin-dirs`, `--user-settings`, `--claude-bin`, `--codex-bin`,
 `--run-id`. `--no-pr` is still accepted and does nothing.
 
 `--budget-usd` exists because nobody is watching: a task can be tried three times, then reviewed and fixed. Costs are
@@ -111,8 +126,11 @@ what enforces it, and which ones are only instructions.
 - **One run owner per repository.** The batch and the run ledger live on the machine that ran them.
 - **Merge approved specs before a run.** Pull the base branch first, and push new specs soon: feature numbers are checked
   against what you have fetched, not against a colleague's unpushed work.
-- **A person reviews every batch PR.** The automated review is a model and does not replace it.
-- **Unattended runs need a machine without production access.** See `docs/AUTONOMY.md`.
+- **Protect the base branch on GitHub:** require a pull request, required CI checks and at least one human approval. The
+  toolkit cannot set this up or enforce it, and it is the control that does not depend on any model or script here.
+- **A person reads every batch PR**, including changes to tests. The automated review is a model and does not replace it.
+- **Keep production credentials out of reach.** The container protects your files and logins from unattended runs;
+  interactive `/ccs-core:ccs` work still runs as you. See `docs/AUTONOMY.md`.
 - **Keep these with people:** product decisions, auth and payments, shared-database migrations, new dependencies, visual
   design, device testing, CI/CD and operations. The toolkit does not deploy or monitor anything.
 
@@ -125,10 +143,11 @@ per-task status/attempts/verdict/time/cost/commit, error excerpts, what is unpro
 
 ## Status: what is verified and what is not
 
-**Verified (automated, in `tests/`):** 41 node tests and 45 hook cases (`node --test tests/*.test.mjs`,
+**Verified (automated, in `tests/`):** 57 node tests and 52 hook cases (`node --test tests/*.test.mjs`,
 `/bin/bash tests/hooks.sh`), covering the tasks parser and linter, report rendering (including injection and truncated ledgers),
 and the runner and PR script against a fake `claude`/`gh` with real git: isolation, retries, BLOCKED, budget stop, SIGTERM,
-dry run, unapproved specs, the fix loop (review and gate), the run lock, environment filtering, pack discovery, batch inclusion and dependencies, re-runs before and after a squash merge, base
+dry run, unapproved specs, the fix loop (review and gate), the run lock, environment filtering, pack discovery, test-setting changes, outages, the host side of contained runs
+and the proxy, batch inclusion and dependencies, re-runs before and after a squash merge, base
 conflicts, and that a run never pushes.
 
 **Verified once by hand with the real model in 0.1.0, before the single entry point and batch branch (cost about $0.7):** a dependency-free fixture, two tasks, both PASS with red-first
@@ -136,6 +155,7 @@ evidence, a fresh-session review that stayed out of the implementer's notes, `ma
 (audit-log `DENY` entry from the Bash guard). All four plugins pass `claude plugin validate`.
 
 **Not verified yet:**
+- A **contained run in real Docker**: the image, the isolation and the network limit. Tests use a stand-in for `docker`.
 - The `/ccs-core:ccs` router and the runner's prompt-file sessions against the **real model** (tested only with a fake `claude`).
 - A run against a real **TypeScript monorepo** (pnpm, Vitest, React, Expo). The stack packs are written from convention, not exercised.
 - A real **GitHub push and PR** from `ccs-pr.mjs` (`gh` is faked in tests). Do the first one on a throwaway repo.
@@ -149,6 +169,7 @@ evidence, a fresh-session review that stayed out of the implementer's notes, `ma
 - A task can exceed its budget slightly before the harness stops it; cost figures are client-side estimates.
 - The runner stops *starting* work at `--until`; a running task may finish up to `--task-timeout-min`.
 - A batch is one PR: you cannot merge one of its features without the others.
+- Code in a contained run can still read the model credential and the repo, and reach the allowed hosts.
 - A run uses your local base branch and does not fetch. Pull it after merging, or the next run keeps adding to the old batch.
 - Compound shell commands (`a; b`) do not match allow rules and are denied. See `docs/AUTONOMY.md`.
 

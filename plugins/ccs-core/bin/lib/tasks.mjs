@@ -12,7 +12,11 @@ export function parseTasks(markdown) {
   let cur = null;
   const problems = [];
 
-  const flush = () => { if (cur) tasks.push(cur); cur = null; };
+  const flush = () => {
+    if (cur && !cur.hasDeps) problems.push({ line: cur.line, msg: `${cur.id} has no "deps:" field (use "deps: none")` });
+    if (cur) { delete cur.hasDeps; tasks.push(cur); }
+    cur = null;
+  };
 
   let inComment = false;
   lines.forEach((full, i) => {
@@ -50,6 +54,13 @@ export function parseTasks(markdown) {
       return;
     }
 
+    // A checkbox that is not a task line would otherwise vanish, and its feature would ship without it.
+    if (/^\s*[-*+]\s*(\*\*)?\[[ xX~-]?\]/.test(raw)) {
+      flush();
+      problems.push({ line: n, msg: `unreadable task line (need "- [ ] T001 [tags] title"): ${raw.trim().slice(0, 80)}` });
+      return;
+    }
+
     if (cur && /^\s{2,}\S/.test(raw)) {
       const s = raw.trim();
       if (/^AC:/i.test(s)) {
@@ -59,6 +70,7 @@ export function parseTasks(markdown) {
         return;
       }
       const d = s.match(/deps:\s*(.*?)(?=\s{2,}autonomy:|\s+autonomy:|$)/i);
+      if (d) cur.hasDeps = true;
       if (d) cur.deps = d[1].trim().toLowerCase() === 'none' || d[1].trim() === ''
         ? [] : d[1].split(/[,\s]+/).map(x => x.trim()).filter(Boolean);
       const a = s.match(/autonomy:\s*(auto|human)\b(?:\s*\(reason:\s*(.*?)\))?/i);

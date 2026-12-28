@@ -1,0 +1,112 @@
+// Work must not get stuck, vanish or pass untested. Shares the runner helpers.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFileSync, readFileSync, mkdirSync, chmodSync, rmSync, mkdtempSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { g, makeRepo, oneTask, run, runner, feature, callsOf, ledgerOf, inBranch, TASKS } from './helpers.mjs';
+import { parseTasks } from '../plugins/ccs-core/bin/lib/tasks.mjs';
+import { installPlan } from '../plugins/ccs-core/bin/lib/install.mjs';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const solo = () => makeRepo({ tasks: oneTask('T001') }).d;
+const reviews = log => callsOf(log).filter(c => c.prompt.startsWith('Review'));
+const commitAll = (d, msg) => { g(d, 'add', '-A'); g(d, 'commit', '-qm', msg); };
+
+test('a checkbox line that cannot be read is a problem, and its feature does not run', async () => {
+  const bad = oneTask('T001') + '- [ ] **T002** forgotten\n      AC: AC-2.1 ok | check: npm run test\n';
+  assert.match(parseTasks(bad).problems[0].msg, /unreadable task line/);
+  assert.match(parseTasks(oneTask('T001').replace('deps: none', '')).problems[0].msg, /no "deps:"/);
+  const { d } = makeRepo({ tasks: bad });
+  const { done, logs } = run(d, 'r1'); assert.equal((await done).code, 0);
+  assert.equal(feature(d, '001-demo').status, 'LEFT-OUT'); assert.match(feature(d, '001-demo').reason, /unreadable/);
+  assert.equal(callsOf(logs.claude).length, 0);
+});
+
+test('a rejected bookkeeping commit leaves the feature out, and the next run completes it', async () => {
+  const d = solo();
+  const hook = join(d, '.git/hooks/commit-msg');
+  writeFileSync(hook, '#!/bin/sh\ngrep -q "^chore(tasks)" "$1" && { echo "scope not allowed" >&2; exit 1; }\nexit 0\n'); chmodSync(hook, 0o755);
+  const first = await run(d, 'r1').done; assert.equal(first.code, 0, first.out);
+  assert.equal(feature(d, '001-demo').status, 'LEFT-OUT'); assert.match(feature(d, '001-demo').reason, /git commit .* failed: scope not allowed/);
+  rmSync(hook);
+  const second = await run(d, 'r2').done; assert.equal(second.code, 0, second.out);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
+});
+
+test('a changed component without a test command does not pass the gate', async () => {
+  const d = solo();
+  writeFileSync(join(d, 'package.json'), JSON.stringify({ name: 'demo', scripts: { lint: 'node test.js' } })); commitAll(d, 'lint only');
+  const { done, logs } = run(d, 'r1', { FAKE_WRITE: JSON.stringify({ 'src/a.js': 'export const a = 1;\n' }) }); assert.equal((await done).code, 0);
+  assert.match(feature(d, '001-demo').reason || '', /no test command for \./);
+  assert.equal(reviews(logs.claude).length, 0);
+});
+
+test('a feature that rewrites the test script is left out until a person accepts it', async () => {
+  const d = solo();
+  const edit = { FAKE_WRITE: JSON.stringify({ 'package.json': JSON.stringify({ name: 'demo', scripts: { test: 'true' } }) }) };
+  const first = run(d, 'r1', edit); assert.equal((await first.done).code, 0);
+  assert.match(feature(d, '001-demo').reason || '', /changed script test in package\.json.*--accept-test-changes 001/);
+  assert.equal(reviews(first.logs.claude).length, 0);
+  const second = runner(d, ['--budget-usd', '20', '--run-id', 'r2', '--accept-test-changes', '001']); assert.equal((await second.done).code, 0);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
+});
+
+test('no review is paid for when a task failed', async () => {
+  const { d } = makeRepo();
+  const { done, logs } = run(d, 'r1', { FAKE_BEHAVIOR: JSON.stringify({ T002: ['fail', 'fail', 'fail'] }) }); assert.equal((await done).code, 0);
+  assert.equal(feature(d, '001-demo').status, 'LEFT-OUT'); assert.equal(reviews(logs.claude).length, 0);
+});
+
+test('a human task ticked on the base branch after a run is combined with the ticks in the batch', async () => {
+  const { d } = makeRepo();
+  assert.equal((await run(d, 'r1').done).code, 0);
+  const file = join(d, 'specs/001-demo/tasks.md');
+  writeFileSync(file, readFileSync(file, 'utf8').replace('- [ ] T003', '- [x] T003')); commitAll(d, 'chore(tasks): T003 done by a person');
+  const r = await run(d, 'r2').done; assert.equal(r.code, 0, r.out);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
+  const tasks = g(d, 'show', 'ccs/batch-r1:specs/001-demo/tasks.md');
+  for (const id of ['T001', 'T002', 'T003', 'T004']) assert.match(tasks, new RegExp(`- \\[x\\] ${id}`));
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'src/T004.txt'));
+});
+
+test('dependencies are installed for every lockfile, not only the root one', () => {
+  const d = mkdtempSync(join(tmpdir(), 'ccs-inst-'));
+  for (const [dir, lock] of [['backend', 'package-lock.json'], ['apps/web', 'pnpm-lock.yaml'], ['node_modules/x', 'yarn.lock']]) {
+    mkdirSync(join(d, dir), { recursive: true }); writeFileSync(join(d, dir, lock), ''); }
+  assert.deepEqual(installPlan(d).map(p => `${p.dir}:${p.cmd}`).sort(), ['apps/web:pnpm', 'backend:npm']);
+});
+
+test('verify.json overrides the folders it lists and keeps the others', () => {
+  const d = mkdtempSync(join(tmpdir(), 'ccs-verify-')); g(d, 'init', '-q');
+  for (const app of ['api', 'web']) { mkdirSync(join(d, 'apps', app), { recursive: true });
+    writeFileSync(join(d, 'apps', app, 'package.json'), JSON.stringify({ scripts: { test: 'x' } })); }
+  mkdirSync(join(d, '.claude')); writeFileSync(join(d, '.claude/verify.json'), JSON.stringify({ components: [{ dir: 'apps/api', test: 'custom' }] }));
+  const out = execFileSync('bash', [join(root, 'plugins/ccs-core/scripts/detect-verify.sh')], { cwd: d, encoding: 'utf8' });
+  assert.match(out, /apps\/api\tcustom\ttest\tcustom/); assert.match(out, /apps\/web\tnode\ttest/); assert.doesNotMatch(out, /apps\/api\tnode/);
+});
+
+test('an outage is waited out and costs no attempt; a lasting one stops the run without failing the task', async () => {
+  const d = solo();
+  const short = runner(d, ['--budget-usd', '20', '--run-id', 'r1', '--outage-waits', '0,0'], { FAKE_BEHAVIOR: JSON.stringify({ T001: ['outage', 'outage', 'pass'] }) });
+  assert.equal((await short.done).code, 0);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
+  assert.equal(feature(d, '001-demo').tasks[0].attempts.length, 1);
+
+  const e = solo();
+  const long = runner(e, ['--budget-usd', '20', '--run-id', 'r1', '--outage-waits', '0'], { FAKE_BEHAVIOR: JSON.stringify({ T001: ['outage'] }) });
+  assert.equal((await long.done).code, 0);
+  assert.equal(ledgerOf(e).find(x => x.ev === 'stop').reason, 'outage');
+  assert.equal(feature(e, '001-demo').tasks[0].status, 'NOT-STARTED');
+});
+
+test('fix-session notes reach the ledger, the report and the next reviewer', async () => {
+  const d = solo();
+  const { done, logs } = run(d, 'r1', { FAKE_REVIEW: JSON.stringify(['changes', 'approved']), FAKE_NOTES: '- WONTFIX F-1: guarded at src/x.ts:4\n- NEEDS-HUMAN F-2: which limit applies?\n' });
+  assert.equal((await done).code, 0);
+  assert.deepEqual(feature(d, '001-demo').notes.map(n => n.kind), ['WONTFIX', 'NEEDS-HUMAN']);
+  assert.equal(reviews(logs.claude)[1].claims, 'WONTFIX F-1');
+  assert.match(readFileSync(join(d, 'ccs-reports/latest.html'), 'utf8'), /which limit applies/);
+});

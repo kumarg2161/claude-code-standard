@@ -54,59 +54,71 @@ SOURCE_CREDENTIAL='[a-z_]*(passwd|password|pass|secret|api[_-]?key|access[_-]?to
 PLACEHOLDER='(process\.env|os\.environ|ENV\[|\$\{|\$\(|<[a-z_]+>|xxx+|\*\*\*|changeme|placeholder|your[-_]|dummy|redacted|deadbeef|0000000000|password123|hunter2)'
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/ccs-scan.XXXXXX") || exit 1
-trap 'rm -f "$TMP/text" "$TMP/lines"; rmdir "$TMP"' EXIT
+trap 'rm -f "$TMP/text" "$TMP/where"; rmdir "$TMP"' EXIT
+: >"$TMP/text"; : >"$TMP/where"
+
+skipped() {
+  case "$1" in
+    *.lock|*.min.js|*.min.css|*.map|*.snap) return 0 ;;
+    node_modules/*|dist/*|build/*|vendor/*|.next/*|target/*|coverage/*) return 0 ;;
+    *.example|*.sample|*.template) return 0 ;;
+  esac
+  return 1
+}
+
+# Everything to check goes into one file, with "path<TAB>line" at the same position in a second one, so each rule
+# runs once however many files changed.
+if [ "$MODE" = "staged" ]; then
+  # A commit is judged on the lines it adds, so an old line cannot block every later commit to its file.
+  git -c core.quotePath=false diff --cached -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR 2>/dev/null |
+    awk -v text="$TMP/text" -v where="$TMP/where" -v max="$MAX_BYTES" '
+      /^diff --git /{h=0; next}
+      !h && /^\+\+\+ /{f=substr($0,7); sub(/\t$/,"",f); next}
+      /^@@/{split($3,a,","); n=substr(a[1],2); h=1; next}
+      h && /^\+/{size[f]+=length($0); if (size[f]<=max) {print substr($0,2) >> text; print f "\t" n >> where}; n++}'
+else
+  while IFS= read -r f; do
+    [ -f "$f" ] && ! skipped "$f" || continue
+    grep -Iq . "$f" 2>/dev/null || continue
+    [ "$(wc -c <"$f")" -le "$MAX_BYTES" ] || continue
+    awk -v f="$f" -v text="$TMP/text" -v where="$TMP/where" '{print >> text; print f "\t" FNR >> where}' "$f"
+  done <<<"$FILES"
+fi
 
 FOUND=0
 OUT=""
-while IFS= read -r f; do
-  case "$f" in
-    *.lock|*.min.js|*.min.css|*.map|*.snap) continue ;;
-    node_modules/*|dist/*|build/*|vendor/*|.next/*|target/*|coverage/*) continue ;;
-    *.example|*.sample|*.template) continue ;;
-  esac
-  # A commit is judged on the lines it adds, so an old line cannot block every later commit to its file.
-  if [ "$MODE" = "staged" ]; then
-    git diff --cached -U0 --no-color --no-ext-diff -- "$f" 2>/dev/null |
-      awk -v nums="$TMP/lines" 'BEGIN{printf "" > nums}
-        /^@@/{split($3,a,","); n=substr(a[1],2); h=1; next}
-        h && /^\+/{print substr($0,2); print n > nums; n++}' >"$TMP/text"
-    target="$TMP/text"
-  else
-    [ -f "$f" ] || continue
-    target="$f"
-  fi
-
-  # skip binaries and anything oversized
-  grep -Iq . "$target" 2>/dev/null || continue
-  sz=$(wc -c <"$target" 2>/dev/null || echo 0)
-  [ "$sz" -gt "$MAX_BYTES" ] && continue
-
-  for rule in "${RULES[@]}"; do
-    name="${rule%%:*}"; rest="${rule#*:}"
-    icase="${rest%%:*}"; rest="${rest#*:}"
-    soft="${rest%%:*}"; pat="${rest#*:}"
-    if [ "$name" = "Hardcoded credential" ]; then
-      case "$f" in
-        *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.mts|*.cts|*.py|*.rb|*.go|*.rs|*.java|*.kt|*.swift|*.cs|*.php|*.scala|*.dart|*.vue|*.svelte)
-          pat="$SOURCE_CREDENTIAL" ;;
+for rule in "${RULES[@]}" "Source credential:i:1:$SOURCE_CREDENTIAL"; do
+  name="${rule%%:*}"; rest="${rule#*:}"
+  icase="${rest%%:*}"; rest="${rest#*:}"
+  soft="${rest%%:*}"; pat="${rest#*:}"
+  # -e is required: several patterns begin with "-" and grep would otherwise parse them as options.
+  if [ "$icase" = "i" ]; then gflags="-anEi"; else gflags="-anE"; fi
+  hits=$(grep $gflags -e "$pat" "$TMP/text" 2>/dev/null | grep -av 'pragma: allowlist secret')
+  [ "$soft" = "1" ] && hits=$(printf '%s\n' "$hits" | grep -avEi -e "$PLACEHOLDER")
+  count=0
+  while IFS= read -r hit; do
+    [ -n "$hit" ] && [ "$count" -lt 10 ] || continue
+    at=$(sed -n "${hit%%:*}p" "$TMP/where"); f="${at%$'\t'*}"; ln="${at##*$'\t'}"
+    skipped "$f" && continue
+    # The two name-based rules guess. They are not applied to tests, fixtures and notes, where such values are
+    # expected. Source code gets the quoted-literal form; everything else (.env, yaml, shell) the loose one.
+    if [ "$soft" = "1" ]; then
+      case "/$f" in
+        *.test.*|*.spec.*|*_test.go|*_test.py|*/test_*.py|*/__tests__/*|*/tests/*|*/test/*|*/fixtures/*|*.md) continue ;;
       esac
     fi
-    # -e is required: several patterns begin with "-" and grep would
-    # otherwise parse them as options.
-    if [ "$icase" = "i" ]; then gflags="-nEi"; else gflags="-nE"; fi
-    while IFS= read -r hit; do
-      [ -z "$hit" ] && continue
-      ln="${hit%%:*}"; text="${hit#*:}"
-      [ "$MODE" = "staged" ] && ln=$(sed -n "${ln}p" "$TMP/lines")
-      printf '%s' "$text" | grep -qE -e 'pragma: allowlist secret' && continue
-      if [ "$soft" = "1" ]; then
-        printf '%s' "$text" | grep -qEi -e "$PLACEHOLDER" && continue
-      fi
-      OUT="${OUT}  $f:$ln  [$name]"$'\n'
-      FOUND=1
-    done < <(grep $gflags -e "$pat" "$target" 2>/dev/null | head -5)
-  done
-done <<<"$FILES"
+    case "$f" in
+      *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.mts|*.cts|*.py|*.rb|*.go|*.rs|*.java|*.kt|*.swift|*.cs|*.php|*.scala|*.dart|*.vue|*.svelte) source=1 ;;
+      *) source=0 ;;
+    esac
+    [ "$name" = "Hardcoded credential" ] && [ "$source" = 1 ] && continue
+    [ "$name" = "Source credential" ] && [ "$source" = 0 ] && continue
+    label="$name"; [ "$name" = "Source credential" ] && label="Hardcoded credential"
+    OUT="${OUT}  $f:$ln  [$label]"$'\n'
+    FOUND=1
+    count=$((count+1))
+  done <<<"$hits"
+done
 
 if [ "$FOUND" -eq 1 ]; then
   printf '%s' "$OUT"

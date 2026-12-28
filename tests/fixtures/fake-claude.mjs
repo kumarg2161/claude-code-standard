@@ -17,7 +17,7 @@ const out = (result, extra = {}) => { console.log(JSON.stringify({ result, total
 const git = (...x) => execFileSync('git', x, { cwd, encoding: 'utf8' });
 const counter = (name) => { const d = join(cwd, '.ccs/fake'); mkdirSync(d, { recursive: true }); const f = join(d, name);
   const n = (existsSync(f) ? Number(readFileSync(f, 'utf8')) : 0) + 1; writeFileSync(f, String(n)); return n; };
-appendFileSync(process.env.FAKE_LOG || '/dev/null', JSON.stringify({ argv: a.filter(x => x !== prompt), prompt: prompt.slice(0, 80), unexpanded: /\$\{CLAUDE_PLUGIN_ROOT\}|\$ARGUMENTS|<plugin>\//.test(prompt), cwd, env: ['DATABASE_URL', 'AWS_SECRET_ACCESS_KEY', 'PASSED_DB_URL'].filter(k => process.env[k]) }) + '\n');
+appendFileSync(process.env.FAKE_LOG || '/dev/null', JSON.stringify({ argv: a.filter(x => x !== prompt), prompt: prompt.slice(0, 80), unexpanded: /\$\{CLAUDE_PLUGIN_ROOT\}|\$ARGUMENTS|<plugin>\//.test(prompt), cwd, claims: (prompt.match(/WONTFIX F-\d+/) || [])[0] || null, env: ['DATABASE_URL', 'AWS_SECRET_ACCESS_KEY', 'PASSED_DB_URL'].filter(k => process.env[k]) }) + '\n');
 
 let m;
 if ((m = prompt.match(/^CCS-RUN-TASK (\S+) (T\d+)/))) {
@@ -26,17 +26,20 @@ if ((m = prompt.match(/^CCS-RUN-TASK (\S+) (T\d+)/))) {
   const beh = (JSON.parse(process.env.FAKE_BEHAVIOR || '{}')[id] || ['pass']);
   const mode = beh[Math.min(attempt - 1, beh.length - 1)];
   const dir = join(cwd, 'specs', feature, 'tasks', id); mkdirSync(dir, { recursive: true });
+  if (mode === 'outage') out('API Error: 529 overloaded_error', { is_error: true, total_cost_usd: 0 });
   if (mode === 'slow') { await new Promise(r => setTimeout(r, 30000)); }
   if (mode === 'blocked') { writeFileSync(join(dir, 'BLOCKED.md'), `Need a decision for ${id}: option A or B.`); out(`TASK ${id}: BLOCKED needs decision`); }
   writeFileSync(join(dir, '01-plan.md'), `# plan ${id}\n`);
   writeFileSync(join(dir, '04-verification.md'), `# Verification\nVERDICT: ${mode === 'fail' ? 'FAIL' : 'PASS'}\n\n| AC | Result |\n|---|---|\n| AC-1 | ${mode === 'fail' ? 'FAIL' : 'PASS'} |\n`);
   if (mode === 'fail') out(`TASK ${id}: FAIL assertion`);
   mkdirSync(join(cwd, 'src'), { recursive: true }); writeFileSync(join(cwd, 'src', `${id}.txt`), `impl ${id} attempt ${attempt}\n`);
+  for (const [path, content] of Object.entries(JSON.parse(process.env.FAKE_WRITE || '{}'))) { mkdirSync(join(cwd, path, '..'), { recursive: true }); writeFileSync(join(cwd, path), content); }
   if (mode === 'nocommit') out(`TASK ${id}: PASS`);
   git('add', '-A'); git('commit', '-q', '-m', `feat(api): implement ${id}`);
   out(`TASK ${id}: PASS`);
 }
 if (prompt.startsWith('CCS-RUN-FIX ')) {
+  if (process.env.FAKE_NOTES) { mkdirSync(join(cwd, '.ccs/review'), { recursive: true }); writeFileSync(join(cwd, '.ccs/review/fix-notes.md'), process.env.FAKE_NOTES); }
   mkdirSync(join(cwd, 'src'), { recursive: true }); writeFileSync(join(cwd, 'src', 'fixed.txt'), `fixed ${counter('fix.rounds')}\n`);
   git('add', '-A'); git('commit', '-q', '-m', 'fix(review): address findings'); out('FIX: DONE', { total_cost_usd: 0.05 });
 }

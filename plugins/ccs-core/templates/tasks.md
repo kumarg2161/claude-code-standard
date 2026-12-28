@@ -17,7 +17,7 @@ Tags     [US1]  user story it serves ([setup]/[found]/[polish] outside stories)
          [P]    may run in parallel with other [P] tasks (different files, no dependency)
 Fields   deps:      task ids that must be DONE first, or "none"
          autonomy:  auto | human. A human task carries "(reason: ...)" and is skipped overnight.
-Status   - [ ] pending   - [x] done (set by the runner/verify, never by hand mid-run)
+Status   - [ ] pending   - [x] done (set by the runner; for a human task, by telling /ccs-core:ccs it is done)
 Every task has >=1 AC, and at least one negative AC per user story.
 Tests are NOT separate tasks. Each task writes its own failing test FIRST, then the code (red-first,
 evidence recorded in 02-test-plan.md), because a task that only adds red tests can never verify PASS.

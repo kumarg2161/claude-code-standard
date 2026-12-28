@@ -43,9 +43,9 @@ The init command must be **idempotent**, append rather than overwrite, and show 
 
 ## How the runner finds packs
 
-`ccs-run.mjs` loads `ccs-core` plus every sibling `ccs-*` directory that has a `.claude-plugin/plugin.json`, passing each with
-`--plugin-dir`. It runs sessions with `--setting-sources project,local`, so packs installed through a marketplace (which are
-enabled in *user* settings) are **not** loaded unless you pass them: `ccs-run.mjs --plugin-dir /path/to/pack`.
+`ccs-run.mjs` loads `ccs-core`, every sibling `ccs-*` directory that has a `.claude-plugin/plugin.json`, and every enabled
+`ccs-*` plugin that `claude plugin list --json` reports (a marketplace install), passing each with `--plugin-dir`. For a
+pack anywhere else, pass `--plugin-dir /path/to/pack`. `ccs-contain.mjs` finds them the same way and mounts them read-only.
 
 ## Adding one: checklist
 

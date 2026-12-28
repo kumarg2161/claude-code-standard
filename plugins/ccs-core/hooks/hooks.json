@@ -4,7 +4,7 @@
       {
         "matcher": "Bash",
         "hooks": [
-          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-bash-guard.sh\"", "timeout": 5 }
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-bash-guard.sh\"", "timeout": 30 }
         ]
       },
       {
@@ -23,7 +23,7 @@
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/stop-secret-scan.sh\"", "timeout": 10 },
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/stop-secret-scan.sh\"", "timeout": 30 },
           { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/stop-require-verification.sh\"", "timeout": 10 }
         ]
       }

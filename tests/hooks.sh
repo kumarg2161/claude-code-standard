@@ -98,6 +98,18 @@ scan 1 .env.production "DB_PASSWORD=${PW}" 'unquoted password in a config file'
 scan 1 src/a.ts "const id = ${Q}${AWS}${Q}" 'AWS key'
 scan 1 src/a.ts "const k = ${Q}sk-""abcdefghijklmnopqrstuvwx${Q}" 'OpenAI-style key'
 
+scan 0 src/a.test.ts "  password: ${Q}${PW}${Q}," 'password in a test file'
+scan 0 specs/001-x/tasks/T001/02-test-plan.md '  passwordHash: user.passwordHash,' 'code quoted in workflow notes'
+scan 1 notes.md "id ${AWS}" 'AWS key in markdown'
+scan 1 src/a.test.ts "const id = ${Q}${AWS}${Q}" 'AWS key in a test file'
+scan 1 "my config/app.yaml" "api_key: ${PW}" 'file name with a space'
+scan 0 src/a.ts "const password = ${Q}${PW}${Q} // pragma: allowlist secret" 'allowlisted line'
+
+mkdir -p "$REPO/many"; i=0; while [ $i -lt 200 ]; do echo "export const v$i = $i" > "$REPO/many/f$i.ts"; i=$((i+1)); done; git -C "$REPO" add -A
+start=$(date +%s); (cd "$REPO" && /bin/bash "$HOOKS/scan-secrets.sh" staged >/dev/null 2>&1); code=$?; took=$(( $(date +%s) - start ))
+if [ "$code" = 0 ] && [ "$took" -le 5 ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL  scan: 200 files took ${took}s, exit $code"; fi
+git -C "$REPO" rm -rqf --cached . >/dev/null 2>&1; rm -f "$REPO"/many/*; rmdir "$REPO/many"
+
 printf "const password = '%s'\n" "$PW" > "$REPO/old.ts"; git -C "$REPO" add -A; git -C "$REPO" commit -qm old
 printf 'const other = 1\n' >> "$REPO/old.ts"; git -C "$REPO" add -A
 (cd "$REPO" && /bin/bash "$HOOKS/scan-secrets.sh" staged >/dev/null 2>&1); code=$?

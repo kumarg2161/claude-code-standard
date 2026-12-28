@@ -27,11 +27,13 @@ If `.specify/memory/constitution.md` is missing, do `init.md` first, then carry 
 | Raise or update the PR for overnight work | Section 5 |
 | Add, change or relax a project rule | `constitution.md` |
 | Drop or park the current work | `abandon.md` |
+| Says a human task is finished ("T001 is done") | `done.md` |
+| Asks about a blocked, failed or left-out feature | `recover.md` |
 | Continue or approve something already started | Resume (section 3), on that item |
 | New work, or a task id from a `tasks.md` | Choose a route below |
 
 **Small fix or feature?** A small fix touches a few files, adds no new contract and needs no new user story. A task id from
-`tasks.md` also goes this way. Anything else is a feature. Say which you chose and why in one line. A request starting
+`tasks.md` also goes this way, unless the request says it is already done. Anything else is a feature. Say which you chose and why in one line. A request starting
 `small:` or `feature:` decides it. If a small fix turns out to be bigger while planning, say so and switch to a feature.
 
 - Small fix: `small-fix.md`
@@ -39,7 +41,8 @@ If `.specify/memory/constitution.md` is missing, do `init.md` first, then carry 
 
 ## 3. Resume
 
-First run `node "<plugin>/bin/ccs-pr.mjs" --summary`. If a batch is waiting, show it and offer section 5.
+First run `node "<plugin>/bin/ccs-pr.mjs" --summary`. If a batch is waiting, show it and offer section 5. If it lists
+features under "Not in this PR", or `.ccs/batch.json` has a non-empty `leftOut`, offer `recover.md` for them.
 
 Then run `"<plugin>/scripts/feature-status.sh"` and check `.ccs/active`. Unfinished work is:
 - a feature whose Status is `DRAFT`, `CLARIFIED` or `PLANNED`

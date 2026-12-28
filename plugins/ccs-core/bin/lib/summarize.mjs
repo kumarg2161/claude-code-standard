@@ -8,7 +8,7 @@ export function summarize(events, { now = new Date() } = {}) {
   const errors = [];
   const F = id => {
     if (!features.has(id)) features.set(id, { feature: id, branch: null, status: 'NOT-STARTED', tasks: new Map(),
-      reviews: [], gate: null, reason: null, error: null, skippedReason: null });
+      reviews: [], notes: [], gate: null, reason: null, error: null, skippedReason: null });
     return features.get(id);
   };
   const T = (f, id) => {
@@ -38,6 +38,7 @@ export function summarize(events, { now = new Date() } = {}) {
         counts: e.counts || {}, costUsd: e.costUsd ?? 0, artifact: e.artifact ?? null, note: e.note ?? null });
         run.spentUsd += e.costUsd ?? 0; run.reviewer = e.reviewer; break; }
       case 'fix': { run.spentUsd += e.costUsd ?? 0; break; }
+      case 'fix_note': { F(e.feature).notes.push({ kind: e.kind, id: e.id, round: e.round, text: e.text }); break; }
       case 'gate': { F(e.feature).gate = { ok: e.ok, rows: e.rows || [] }; break; }
       case 'feature_end': { const f = F(e.feature); f.status = e.status; f.reason = e.reason ?? null; if (e.error) f.error = e.error; break; }
       case 'error': errors.push({ t: e.t, where: e.where, message: e.message, feature: e.feature, task: e.task }); break;
@@ -64,6 +65,7 @@ export function nextActions(s) {
   for (const f of s.features) {
     if (f.status === 'LEFT-OUT') out.push(`${f.feature} was left out of the batch: ${f.reason}. Its branch ${f.branch || ''} is kept.`);
     if (f.skippedReason) out.push(`${f.feature}: skipped. ${f.skippedReason}`);
+    for (const n of f.notes) if (n.kind === 'NEEDS-HUMAN') out.push(`${f.feature}: a fix session needs your decision on ${n.id}: ${n.text}`);
     for (const t of f.tasks) {
       if (t.status === 'FAILED') out.push(`${f.feature}/${t.id} FAILED after ${t.attempts.length} attempt(s). Read the logs, fix the cause (often the AC or the spec), re-run.`);
       if (t.status === 'BLOCKED') out.push(`${f.feature}/${t.id} needs a human decision: ${t.reason || 'see BLOCKED.md'}`);

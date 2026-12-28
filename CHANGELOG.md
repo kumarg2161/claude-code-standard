@@ -5,6 +5,22 @@ versions follow [SemVer](https://semver.org/). All four plugins share one versio
 
 ## [Unreleased]
 
+### Contained unattended runs (breaking)
+- New `bin/ccs-contain.mjs` runs a batch in Docker: own clone, no host files or logins, network limited to listed hosts.
+  `ccs-run.mjs` now needs `--allow-host` to run directly. The launchd template must point at `ccs-contain.mjs`.
+- Sessions and test commands get only an approved list of environment variables; add others with `passEnv`.
+
+### Gate and recovery
+- A changed component needs a test command. Changed test scripts or settings, or deleted tests, leave a feature out until
+  `--accept-test-changes NNN`.
+- A checkbox line that cannot be read, or a task without `deps:`, stops its feature and fails lint.
+- A rejected commit leaves the feature out. Dependencies are installed for every lockfile. `verify.json` components merge
+  with auto-detection.
+- No review or fix sessions for a feature that cannot join the batch.
+- API outages are retried and do not count against a task. Fix-session notes appear in the report and reach the next reviewer.
+- Tell `/ccs-core:ccs` a human task is done, or ask why something was left out.
+- The secret scan no longer applies its name-based rules to tests, fixtures and Markdown, and scans large commits quickly.
+
 ### Changed (breaking)
 - **One entry point, `/ccs-core:ccs`.** It works out the next step, runs it, and stops only for questions, the spec check and
   approvals. Step instructions moved to `skills/ccs/steps/`. The first use sets up the repo.

@@ -1,21 +1,22 @@
-// What an unattended session or gate command inherits. An agent may run `node`, so a database URL or cloud key left in
-// the shell is within its reach. This removes such variables; it cannot hide credential FILES (~/.aws and the like).
-const SENSITIVE = [
-  /^(DATABASE|DB|POSTGRES|MYSQL|MARIADB|MONGO|MONGODB|REDIS|SUPABASE)_/,
-  /(DATABASE|DB|POSTGRES|MYSQL|MONGO|MONGODB|REDIS)_(URL|URI|DSN|PASSWORD)$/,
-  /^PG(HOST|HOSTADDR|PORT|USER|PASSWORD|DATABASE|SERVICE|PASSFILE)$/,
-  /^(AWS|AZURE|ARM|GOOGLE|GCP|GCLOUD|CLOUDSDK|CLOUDFLARE|DIGITALOCEAN|VERCEL|NETLIFY|FLY|HEROKU)_/,
-  /^(GH_TOKEN|GITHUB_TOKEN|KUBECONFIG)$/,
-];
-// Claude Code itself needs the cloud credentials when it reaches the model through that cloud.
-const PROVIDERS = [['CLAUDE_CODE_USE_BEDROCK', /^AWS_/], ['CLAUDE_CODE_USE_VERTEX', /^(GOOGLE|GCP|GCLOUD|CLOUDSDK)_/], ['CLAUDE_CODE_USE_FOUNDRY', /^AZURE_/]];
+// What an unattended session or gate command inherits. An agent may run `node`, so any secret left in the shell is
+// within its reach. Only the variables below are passed on; a project adds its own with "passEnv". This does not
+// hide credential FILES: that is what the container is for.
+const BASIC = /^(PATH|HOME|USER|LOGNAME|SHELL|TERM|COLORTERM|TMPDIR|TEMP|TMP|LANG|LANGUAGE|TZ|CI|PWD|SHLVL|HOSTNAME|NO_COLOR|FORCE_COLOR|SYSTEMROOT|COMSPEC|PATHEXT|USERPROFILE|APPDATA|LOCALAPPDATA)$/i;
+const TOOLING = /^(LC_|XDG_|NODE_|npm_config_|PNPM_|COREPACK_|NVM_|VOLTA_|SSL_CERT_|GIT_(AUTHOR|COMMITTER)_)|^(HTTPS?|NO|ALL)_PROXY$/i;
+const SECRETISH = /TOKEN|SECRET|PASSWORD|AUTH|_KEY$/i; // NODE_AUTH_TOKEN, npm_config_//registry/:_authToken
+const MODEL = /^(ANTHROPIC_|CLAUDE_|DISABLE_)/;
+const PROVIDERS = [['CLAUDE_CODE_USE_BEDROCK', /^AWS_/], ['CLAUDE_CODE_USE_VERTEX', /^(GOOGLE|GCP|GCLOUD|CLOUDSDK|CLOUD_ML|VERTEX)_/], ['CLAUDE_CODE_USE_FOUNDRY', /^AZURE_/]];
+const CODEX = /^(OPENAI_|CODEX_)/;
 
-export function scrubEnv(env, { pass = [], forModel = false } = {}) {
-  const needed = forModel ? PROVIDERS.filter(([flag]) => env[flag]).map(([, re]) => re) : [];
+// who: 'gate' (test commands), 'model' (Claude sessions) or 'codex'. A `pass` entry may end in * to match a prefix.
+export function scrubEnv(env, { pass = [], who = 'gate' } = {}) {
+  const passed = k => pass.some(p => (p.endsWith('*') ? k.startsWith(p.slice(0, -1)) : k === p));
+  const providers = who === 'model' ? PROVIDERS.filter(([flag]) => env[flag]).map(([, re]) => re) : [];
   const out = {}, removed = [];
   for (const [k, v] of Object.entries(env)) {
-    if (SENSITIVE.some(re => re.test(k)) && !pass.includes(k) && !needed.some(re => re.test(k))) removed.push(k);
-    else out[k] = v;
+    const keep = passed(k) || BASIC.test(k) || (TOOLING.test(k) && !SECRETISH.test(k))
+      || (who === 'model' && (MODEL.test(k) || providers.some(re => re.test(k)))) || (who === 'codex' && CODEX.test(k));
+    if (keep) out[k] = v; else removed.push(k);
   }
   return { env: out, removed: removed.sort() };
 }

@@ -172,7 +172,7 @@ while IFS= read -r RAW; do
     scan="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/hooks/scan-secrets.sh"
     if [ -x "$scan" ]; then
       if out=$("$scan" staged 2>&1); then :; else
-        deny "Potential secret in staged changes:${out:+ $out}"
+        deny "Potential secret in staged changes (if a line is a false positive, add 'pragma: allowlist secret' to it):${out:+ $out}"
       fi
     fi
   fi
