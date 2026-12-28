@@ -33,7 +33,10 @@ export function parseTasks(markdown) {
     if (open >= 0) { raw = raw.slice(0, open); inComment = true; }
     const h = raw.match(/^##\s+(Phase[^\n]*)$/);
     if (h) { flush(); phase = h[1].trim(); return; }
-    if (/^#{1,3}\s/.test(raw) && !raw.startsWith('## Phase')) { if (!/^#{3,}\s/.test(raw)) flush(); return; }
+    if (/^#{1,3}\s/.test(raw) && !raw.startsWith('## Phase')) {
+      if (!/^#{3,}\s/.test(raw)) { flush(); phase = null; } // the lists after the phases are prose about tasks
+      return;
+    }
 
     const t = raw.match(TASK_RE);
     if (t) {
@@ -55,7 +58,7 @@ export function parseTasks(markdown) {
     }
 
     // A checkbox that is not a task line would otherwise vanish, and its feature would ship without it.
-    if (/^\s*([-*+]|\d+[.)])\s*(\*\*)?\[[ xX~-]?\]/.test(raw) || /^[-*+]\s+(\*\*)?T\d{3,}\b/.test(raw)) {
+    if (/^\s*([-*+]|\d+[.)])\s*(\*\*)?\[[ xX~-]?\]/.test(raw) || (phase && /^[-*+]\s+(\*\*)?T\d{3,}\b/.test(raw))) {
       flush();
       problems.push({ line: n, msg: `unreadable task line (need "- [ ] T001 [tags] title"): ${raw.trim().slice(0, 80)}` });
       return;

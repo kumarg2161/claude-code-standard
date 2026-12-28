@@ -119,3 +119,16 @@ test('feature dependencies are parsed and ordered; cycles are reported', async (
   const t = (id, autonomy, deps = []) => ({ id, autonomy, deps, done: false });
   assert.deepEqual([...waitingOnHuman([t('T001', 'human'), t('T002', 'auto', ['T001']), t('T003', 'auto', ['T002']), t('T004', 'auto')])], ['T001', 'T002', 'T003']);
 });
+
+test('the human-task list and notes after the phases are prose, not broken task lines', () => {
+  const md = `## Phase 1: Setup
+- [ ] T001 [setup] Scaffold
+      AC: AC-1.1 ok | check: npm test
+      deps: none        autonomy: human (reason: installs dependencies)
+## Dependencies & execution order
+- T001 blocks everything
+## Not automatable (human)
+- T001: installs dependencies
+`;
+  assert.deepEqual(parseTasks(md).problems, []);
+});
