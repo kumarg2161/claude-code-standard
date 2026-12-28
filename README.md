@@ -67,7 +67,7 @@ caffeinate -i node <plugin>/bin/ccs-contain.mjs --until 07:00 --budget-usd 40
 ```
 
 **The run happens in a container.** It executes code an agent just wrote, so it gets its own clone of the repo, never your
-home folder or logins, and a network that reaches only `api.anthropic.com` and `registry.npmjs.org` (add more with
+home folder or logins, and a network that reaches only `api.anthropic.com`, `registry.npmjs.org` and `registry.yarnpkg.com` (add more with
 `--egress host,host`). Branches and the report come back to your repo when it ends. Progress is copied out as it goes; if
 the run is cut off, the work saved so far is imported, or take it back with `--recover <run-id>`. Start Docker first, and give it a model
 credential: `ANTHROPIC_API_KEY`, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, set in the environment or in a
@@ -146,19 +146,24 @@ per-task status/attempts/verdict/time/cost/commit, error excerpts, what is unpro
 
 ## Status: what is verified and what is not
 
-**Verified (automated, in `tests/`):** 67 node tests and 52 hook cases (`node --test tests/*.test.mjs`,
+**Verified (automated, in `tests/`):** 68 node tests and 52 hook cases (`node --test tests/*.test.mjs`,
 `/bin/bash tests/hooks.sh`), covering the tasks parser and linter, report rendering (including injection and truncated ledgers),
 and the runner and PR script against a fake `claude`/`gh` with real git: isolation, retries, BLOCKED, budget stop, SIGTERM,
 dry run, unapproved specs, the fix loop (review and gate), the run lock, environment filtering, pack discovery, test-setting changes, outages, the host side of contained runs
 and the proxy, batch inclusion and dependencies, re-runs before and after a squash merge, base
 conflicts, and that a run never pushes.
 
+**Verified once by hand in real Docker (macOS, Docker 29):** isolation probes run as hostile test code (no direct network,
+no host files or extra variables, unlisted and fronted hosts refused), pnpm and Yarn 4 installs through the proxy,
+Vitest with supertest in the gate, and stop, Ctrl-C, container kill and `--recover`. The model was a fake.
+
 **Verified once by hand with the real model in 0.1.0, before the single entry point and batch branch (cost about $0.7):** a dependency-free fixture, two tasks, both PASS with red-first
 evidence, a fresh-session review that stayed out of the implementer's notes, `main` untouched, plugin hooks firing headless
 (audit-log `DENY` entry from the Bash guard). All four plugins pass `claude plugin validate`.
 
 **Not verified yet:**
-- A **contained run in real Docker**: the image, the isolation and the network limit. Tests use a stand-in for `docker`.
+- A contained run **on Linux**, and with the **real model** (the real CLI was only checked to start and reach the API with an
+  invalid key).
 - The `/ccs-core:ccs` router and the runner's prompt-file sessions against the **real model** (tested only with a fake `claude`).
 - A run against a real **TypeScript monorepo** (pnpm, Vitest, React, Expo). The stack packs are written from convention, not exercised.
 - A real **GitHub push and PR** from `ccs-pr.mjs` (`gh` is faked in tests). Do the first one on a throwaway repo.

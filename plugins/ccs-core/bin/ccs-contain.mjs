@@ -17,7 +17,7 @@ import { refsUnder, importBranches, copyRecords, importState } from './lib/handb
 import { writeReport } from './ccs-report.mjs';
 
 const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const HOSTS = ['api.anthropic.com', 'registry.npmjs.org'];
+const HOSTS = ['api.anthropic.com', 'registry.npmjs.org', 'registry.yarnpkg.com'];
 const CREDENTIALS = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'];
 const die = (msg, code = 2) => { console.error(msg); process.exit(code); };
 
@@ -54,6 +54,11 @@ async function main() {
   if (c.recover) {
     if (!/^[\w.-]+$/.test(c.recover) || !existsSync(join(repo, '.ccs', 'contain', c.recover, 'host.json'))) die(`nothing to recover for run ${c.recover}`);
     takeLock(repo);
+    // A killed host process leaves its containers behind, and the run inside may still be working.
+    const id = c.recover.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const docker = (...a) => run('docker', a, { timeoutMs: 60000, graceMs: 2000 });
+    if ((await docker('ps', '-q', '--filter', `name=^ccs-run-${id}$`)).stdout.trim()) die(`run ${c.recover} is still going. Wait for it, or stop it with: docker stop -t 60 ccs-run-${id}`);
+    await docker('rm', '-f', `ccs-run-${id}`, `ccs-proxy-${id}`); await docker('network', 'rm', `ccs-int-${id}`);
     await handBack(repo, c.recover);
     return;
   }
@@ -101,16 +106,24 @@ async function main() {
   const env = [...creds, ...passed,
     `TZ=${Intl.DateTimeFormat().resolvedOptions().timeZone}`, // so --until 07:00 means your 07:00
     `HTTPS_PROXY=${proxyUrl}`, `HTTP_PROXY=${proxyUrl}`, `https_proxy=${proxyUrl}`, `http_proxy=${proxyUrl}`, `npm_config_proxy=${proxyUrl}`, `npm_config_https_proxy=${proxyUrl}`,
+    `YARN_HTTP_PROXY=${proxyUrl}`, `YARN_HTTPS_PROXY=${proxyUrl}`, // Yarn 2+ ignores the variables above
     'NO_PROXY=localhost,127.0.0.1,::1', 'no_proxy=localhost,127.0.0.1,::1', // tests talk to their own servers
     'COREPACK_NPM_REGISTRY=https://registry.npmjs.org', 'COREPACK_ENABLE_DOWNLOAD_PROMPT=0',
-    'NODE_USE_ENV_PROXY=1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1', ...(pass.length ? [`CCS_PASS_ENV=${pass.join(',')}`] : [])];
+    'NODE_USE_ENV_PROXY=1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1',
+    'NODE_OPTIONS=--disable-warning=UNDICI-EHPA', // that warning floods every log
+    ...(pass.length ? [`CCS_PASS_ENV=${pass.join(',')}`] : [])];
 
   const network = `ccs-int-${id}`, proxy = `ccs-proxy-${id}`, name = `ccs-run-${id}`;
   const uid = process.getuid?.() ?? 1000, gid = process.getgid?.() ?? 1000;
   let code = 1;
   const must = async (...a) => { const r = await docker(...a); if (r.code !== 0) throw new Error(`docker ${a[0]} failed: ${r.stderr.trim()}`); };
   try {
-    await must('network', 'create', '--internal', network); // no route out of this network
+    // No route out. "isolated" (Docker 27.1+) also gives the network no address on the host side, which --internal
+    // alone leaves reachable on Linux.
+    if ((await docker('network', 'create', '--internal', '-o', 'com.docker.network.bridge.gateway_mode_ipv4=isolated', network)).code !== 0) {
+      console.log('This Docker is too old to isolate the network from the host: services listening on the host may be reachable.');
+      await must('network', 'create', '--internal', network);
+    }
     await must('run', '-d', '--name', proxy, '--cap-drop', 'ALL', '-e', `CCS_ALLOW_HOSTS=${[...HOSTS, ...c.egress].join(',')}`,
       '-v', `${PLUGIN}:/opt/ccs/plugins/ccs-core:ro`, image, 'node', '/opt/ccs/plugins/ccs-core/container/proxy.mjs');
     await must('network', 'connect', '--alias', 'ccs-proxy', network, proxy);

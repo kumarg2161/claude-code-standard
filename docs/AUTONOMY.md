@@ -51,8 +51,8 @@ host and on GitHub: the import keeps a backup of anything it rewinds and refuses
 `ccs-pr.mjs` refuses secrets and holds workflow, hook and agent-settings files; and your review and required CI decide what
 is merged. Read the whole diff before merging.
 
-The proxy checks the TLS server name against the host list. That was tested without Docker; on Linux an internal network
-may still reach services on the host through the bridge address, and Docker may resolve DNS for the container. Interactive work is not contained. `ccs-run.mjs` refuses to run outside the container without
+The proxy checks the TLS server name against the host list. The network is created without a host-side address (Docker
+27.1 or later; an older Docker prints a warning). These were checked on Docker Desktop for macOS, not on Linux. Interactive work is not contained. `ccs-run.mjs` refuses to run outside the container without
 `--allow-host`.
 
 ## Batch rules

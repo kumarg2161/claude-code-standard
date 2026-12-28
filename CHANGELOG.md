@@ -11,6 +11,8 @@ versions follow [SemVer](https://semver.org/). All four plugins share one versio
 - Progress is copied out during the run; `--recover <run-id>` imports a cut-off one. The import backs up any branch it
   rewinds and refuses commits holding the model credential.
 - `ccs-pr.mjs` refuses to push secrets, and needs `--accept-sensitive` for workflow, hook or agent-settings changes.
+- Contained runs work with Yarn, and the network has no host-side address on Docker 27.1 or later.
+- Test detection no longer treats packages in the root `node_modules` as components of the project.
 - Sessions and test commands get only an approved list of environment variables; add others with `passEnv`.
 
 ### Gate and recovery

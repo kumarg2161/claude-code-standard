@@ -27,7 +27,7 @@ if ((m = prompt.match(/^CCS-RUN-TASK (\S+) (T\d+)/))) {
   const mode = beh[Math.min(attempt - 1, beh.length - 1)];
   const dir = join(cwd, 'specs', feature, 'tasks', id); mkdirSync(dir, { recursive: true });
   if (mode === 'outage') out('API Error: 529 overloaded_error', { is_error: true, total_cost_usd: Number(process.env.FAKE_COST || 0) });
-  if (mode === 'slow') { await new Promise(r => setTimeout(r, 30000)); }
+  if (mode === 'slow') { await new Promise(r => setTimeout(r, Number(process.env.FAKE_SLOW_MS || 30000))); }
   if (mode === 'blocked') { writeFileSync(join(dir, 'BLOCKED.md'), `Need a decision for ${id}: option A or B.`); out(`TASK ${id}: BLOCKED needs decision`); }
   writeFileSync(join(dir, '01-plan.md'), `# plan ${id}\n`);
   writeFileSync(join(dir, '04-verification.md'), `# Verification\nVERDICT: ${mode === 'fail' ? 'FAIL' : 'PASS'}\n\n| AC | Result |\n|---|---|\n| AC-1 | ${mode === 'fail' ? 'FAIL' : 'PASS'} |\n`);

@@ -148,3 +148,11 @@ test('outage costs count, and an ordinary failure mentioning 500 is not an outag
   assert.equal((await r.done).code, 0);
   assert.equal(ledgerOf(d).find(x => x.ev === 'stop').reason, 'budget');
 });
+
+test('installed dependencies are never taken for components', () => {
+  const d = mkdtempSync(join(tmpdir(), 'ccs-nm-')); g(d, 'init', '-q');
+  for (const dir of ['.', 'node_modules/ms', 'apps/web']) { mkdirSync(join(d, dir), { recursive: true });
+    writeFileSync(join(d, dir, 'package.json'), JSON.stringify({ scripts: { test: 'x' } })); }
+  const out = execFileSync('bash', [join(root, 'plugins/ccs-core/scripts/detect-verify.sh')], { cwd: d, encoding: 'utf8' });
+  assert.doesNotMatch(out, /node_modules/); assert.match(out, /^\.\tnode\ttest/m); assert.match(out, /^apps\/web\tnode\ttest/m);
+});

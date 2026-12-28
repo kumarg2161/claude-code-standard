@@ -61,11 +61,12 @@ cd "$ROOT" 2>/dev/null || exit 0
 autodetect() {
 find_manifests() { # $1 = manifest filename -> dirs, "." first if present
   [ -f "./$1" ] && echo "."
-  find . -mindepth 2 -maxdepth 3 \
+  # No -mindepth: find would then not apply -prune to ./node_modules itself.
+  find . -maxdepth 3 \
     \( -name node_modules -o -name .venv -o -name venv -o -name .git -o -name dist \
        -o -name build -o -name target -o -name .next -o -name __pycache__ \
        -o -name .tox -o -name site-packages \) -prune \
-    -o -name "$1" -type f -print 2>/dev/null \
+    -o -name "$1" -type f ! -path "./$1" -print 2>/dev/null \
     | sed "s|^\./||; s|/$1\$||" | sort -u
 }
 
