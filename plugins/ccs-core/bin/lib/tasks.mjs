@@ -55,7 +55,7 @@ export function parseTasks(markdown) {
     }
 
     // A checkbox that is not a task line would otherwise vanish, and its feature would ship without it.
-    if (/^\s*[-*+]\s*(\*\*)?\[[ xX~-]?\]/.test(raw)) {
+    if (/^\s*([-*+]|\d+[.)])\s*(\*\*)?\[[ xX~-]?\]/.test(raw) || /^[-*+]\s+(\*\*)?T\d{3,}\b/.test(raw)) {
       flush();
       problems.push({ line: n, msg: `unreadable task line (need "- [ ] T001 [tags] title"): ${raw.trim().slice(0, 80)}` });
       return;

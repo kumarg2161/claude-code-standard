@@ -110,6 +110,13 @@ start=$(date +%s); (cd "$REPO" && /bin/bash "$HOOKS/scan-secrets.sh" staged >/de
 if [ "$code" = 0 ] && [ "$took" -le 5 ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL  scan: 200 files took ${took}s, exit $code"; fi
 git -C "$REPO" rm -rqf --cached . >/dev/null 2>&1; rm -f "$REPO"/many/*; rmdir "$REPO/many"
 
+bash_cmd 'git -C . push origin main' 2
+bash_cmd 'git -c a=b push -f' 2
+bash_cmd 'command git push origin main' 2
+bash_cmd '/usr/bin/git push origin main' 2
+bash_cmd 'git -C . status' 0
+bash_cmd 'git -c user.name=x log' 0
+
 printf "const password = '%s'\n" "$PW" > "$REPO/old.ts"; git -C "$REPO" add -A; git -C "$REPO" commit -qm old
 printf 'const other = 1\n' >> "$REPO/old.ts"; git -C "$REPO" add -A
 (cd "$REPO" && /bin/bash "$HOOKS/scan-secrets.sh" staged >/dev/null 2>&1); code=$?

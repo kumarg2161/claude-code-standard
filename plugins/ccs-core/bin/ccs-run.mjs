@@ -14,7 +14,7 @@ import { run, killAll, tail, isMain } from './lib/proc.mjs';
 import { scrubEnv } from './lib/env.mjs';
 import { changedFiles, untested, testSettingChanges } from './lib/gate.mjs';
 import { installPlan } from './lib/install.mjs';
-import { isOutage } from './lib/outage.mjs';
+import { outageKind } from './lib/outage.mjs';
 import { takeLock } from './lib/lock.mjs';
 import { findPlugins, pluginName } from './lib/plugins.mjs';
 import * as G from './lib/git.mjs';
@@ -153,6 +153,11 @@ async function main() {
       if (!r.outage) return r;
       let cost = 0; try { cost = Number(JSON.parse(r.stdout).total_cost_usd) || 0; } catch { /* */ }
       if (cost) { st.spent += cost; L.add('spend', { label, costUsd: cost }); }
+      if (r.outage === 'account') {
+        st.stop = 'account';
+        let why = ''; try { why = String(JSON.parse(r.stdout).result).slice(0, 300); } catch { /* */ }
+        L.add('error', { where: 'account', message: why }); console.log(`Stopping: ${why}`); return r;
+      }
       const wait = cfg.outageWaits[i];
       if (wait === undefined || (until && Date.now() + wait * 1000 >= until)) { st.stop = wait === undefined ? 'outage' : 'time'; return r; }
       L.add('outage', { label, waitSec: wait });
@@ -203,7 +208,7 @@ async function main() {
     console.error(e.message);
   } finally {
     st.stop = st.stop || shouldStop();
-    if (['budget', 'time', 'consecutive-failures', 'outage'].includes(st.stop)) st.status = 'stopped';
+    if (['budget', 'time', 'consecutive-failures', 'outage', 'account'].includes(st.stop)) st.status = 'stopped';
     finalize();
   }
   process.exit(st.status === 'failed' ? 1 : st.aborted ? 130 : 0);
@@ -407,7 +412,7 @@ async function runFeature(ctx) {
       if (unfinished) recordOutcome(repo, batch, feature, `no task landed (${unfinished} unfinished)`);
       L.add('feature_end', { feature, status }); return;
     }
-    if (stopWhy && !['time', 'budget', 'consecutive-failures', 'outage'].includes(stopWhy)) {
+    if (stopWhy && !['time', 'budget', 'consecutive-failures', 'outage', 'account'].includes(stopWhy)) {
       recordOutcome(repo, batch, feature, `run aborted (${stopWhy})`);
       L.add('feature_end', { feature, status: 'ABORTED' }); return;
     }
@@ -472,7 +477,7 @@ async function runTask(ctx) {
     const r = await ctx.patiently(`${feature} ${task.id}`, async () => {
       await G.resetHard(wt, preHead); // nothing from an interrupted try carries over
       const x = await run(cfg.claudeBin, claudeArgs({ cfg, prompt: stepPrompt('run-task', taskArgs), settingsFile, pluginDirs, budget: slice }), { cwd: wt, baseEnv: cfg.modelEnv, timeoutMs: cfg.taskTimeoutMin * 60e3, graceMs: 30000 });
-      return { ...x, outage: isOutage(x.stdout) && await G.head(wt) === preHead };
+      return { ...x, outage: await G.head(wt) === preHead && outageKind(x.stdout) };
     });
     if (r.outage) { ran--; break; } // never came back: the task was not tried, so it is not a failure
     writeFileSync(join(logs, `${task.id}.attempt${attempt}.json`), r.stdout);
@@ -577,7 +582,7 @@ async function finishFeature(ctx) {
   let gate = await gateNow();
   let verdict = 'NONE';
   // A feature that cannot join the batch whatever a reviewer says gets no paid sessions.
-  const hopeless = () => failedCount > 0 || unfinished > 0 || gate.altered.length > 0 || ['time', 'outage'].includes(ctx.shouldStop());
+  const hopeless = () => failedCount > 0 || unfinished > 0 || gate.altered.length > 0 || ['time', 'outage', 'account'].includes(ctx.shouldStop());
   const prior = ctx.ranTasks ? null : await priorReview(wt, feature);
   const reused = prior && gate.ok; // an old verdict says nothing useful while the gate is red
   if (reused) {
@@ -615,7 +620,7 @@ async function finishFeature(ctx) {
     const notesFile = join(wt, '.ccs/review/fix-notes.md'); rmSync(notesFile, { force: true });
     const r = await ctx.patiently(`${feature} fix`, async () => {
       const x = await run(cfg.claudeBin, claudeArgs({ cfg, prompt: stepPrompt('run-fix', `${feature} findings=${rel}`), settingsFile, pluginDirs, budget: slice }), { cwd: wt, baseEnv: cfg.modelEnv, timeoutMs: cfg.taskTimeoutMin * 60e3, graceMs: 30000 });
-      return { ...x, outage: isOutage(x.stdout) };
+      return { ...x, outage: outageKind(x.stdout) };
     });
     if (r.outage) break;
     for (const [, kind, id, text] of rd(notesFile).matchAll(/^\W*(WONTFIX|NEEDS-HUMAN)\s+(F-\d+)\W*(.*)$/gm)) {

@@ -20,6 +20,10 @@ Your verdict comes from exit codes and test output only. Do not read the diff an
 reason about whether the code looks correct.
 ```
 
+Call the Agent tool with `run_in_background: false`: this step needs the result before anything else happens.
+Do not continue, commit, edit files or end your turn until `04-verification.md` exists. If the agent was started in the
+background anyway, wait for it to finish.
+
 ## 3. On the result
 
 Read `04-verification.md` and report the verdict line and the per-AC table in chat.

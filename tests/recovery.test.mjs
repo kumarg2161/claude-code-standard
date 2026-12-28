@@ -10,7 +10,7 @@ import { g, makeRepo, oneTask, run, runner, feature, callsOf, ledgerOf, inBranch
 import { parseTasks } from '../plugins/ccs-core/bin/lib/tasks.mjs';
 import { installPlan } from '../plugins/ccs-core/bin/lib/install.mjs';
 import { changedFiles, testSettingChanges } from '../plugins/ccs-core/bin/lib/gate.mjs';
-import { isOutage } from '../plugins/ccs-core/bin/lib/outage.mjs';
+import { outageKind } from '../plugins/ccs-core/bin/lib/outage.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const solo = () => makeRepo({ tasks: oneTask('T001') }).d;
@@ -141,8 +141,10 @@ test('files a test run rewrites do not undo the work', async () => {
 });
 
 test('outage costs count, and an ordinary failure mentioning 500 is not an outage', async () => {
-  assert.ok(isOutage(JSON.stringify({ is_error: true, result: 'API Error: 529 overloaded_error' })));
-  assert.ok(!isOutage(JSON.stringify({ is_error: true, result: 'Expected 200, got 500 from the handler' })));
+  assert.equal(outageKind(JSON.stringify({ is_error: true, result: 'API Error: 529 overloaded_error' })), 'retry');
+  for (const result of ["You've hit your 5-hour limit · resets 4pm", 'Credit balance is too low', 'Invalid API key · Fix external API key'])
+    assert.equal(outageKind(JSON.stringify({ is_error: true, result })), 'account');
+  assert.ok(!outageKind(JSON.stringify({ is_error: true, result: 'Expected 200, got 500 from the handler' })));
   const d = solo();
   const r = runner(d, ['--budget-usd', '3', '--run-id', 'r1', '--outage-waits', '0,0,0,0'], { FAKE_BEHAVIOR: JSON.stringify({ T001: ['outage'] }), FAKE_COST: '2' });
   assert.equal((await r.done).code, 0);
@@ -155,4 +157,22 @@ test('installed dependencies are never taken for components', () => {
     writeFileSync(join(d, dir, 'package.json'), JSON.stringify({ scripts: { test: 'x' } })); }
   const out = execFileSync('bash', [join(root, 'plugins/ccs-core/scripts/detect-verify.sh')], { cwd: d, encoding: 'utf8' });
   assert.doesNotMatch(out, /node_modules/); assert.match(out, /^\.\tnode\ttest/m); assert.match(out, /^apps\/web\tnode\ttest/m);
+});
+
+test('an account limit stops the run at once and fails no task', async () => {
+  const d = solo();
+  const { done, logs } = run(d, 'r1', { FAKE_BEHAVIOR: JSON.stringify({ T001: ['limit'] }) }); assert.equal((await done).code, 0);
+  assert.equal(ledgerOf(d).find(x => x.ev === 'stop').reason, 'account');
+  assert.equal(callsOf(logs.claude).length, 1);
+  assert.equal(feature(d, '001-demo').tasks[0].status, 'NOT-STARTED');
+});
+
+test('adding a runner config where tests already ran needs a person', async () => {
+  const d = solo();
+  const { done } = run(d, 'r1', { FAKE_WRITE: JSON.stringify({ 'vitest.config.ts': 'export default { test: { passWithNoTests: true } }\n' }) }); assert.equal((await done).code, 0);
+  assert.match(feature(d, '001-demo').reason || '', /added test settings vitest\.config\.ts/);
+});
+
+test('numbered and checkbox-less task lines are not dropped silently', () => {
+  for (const line of ['1. [ ] T002 numbered', '- T002 no box']) assert.equal(parseTasks(oneTask('T001') + line + '\n').problems.length, 1, line);
 });

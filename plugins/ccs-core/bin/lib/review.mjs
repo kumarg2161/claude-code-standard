@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { run } from './proc.mjs';
 import { git } from './git.mjs';
 import { parseTasks, waitingOnHuman } from './tasks.mjs';
-import { isOutage } from './outage.mjs';
+import { outageKind } from './outage.mjs';
 
 export function parseVerdict(text) {
   const m = [...String(text || '').matchAll(/^\s*Verdict:\s*(APPROVED|CHANGES-REQUIRED)\s*$/gim)].pop();
@@ -94,7 +94,8 @@ export async function reviewOnce({ wt, feature, base, round, runDir, cfg, plugin
     writeFileSync(join(logs, `review-r${round}.claude.json`), r.stdout);
     try { const j = JSON.parse(r.stdout); text = String(j.result || ''); cost = j.total_cost_usd || 0; } catch { text = r.stdout; }
     reviewer = 'claude';
-    if (isOutage(r.stdout)) return { reviewer, outage: true, costUsd: 0, stdout: r.stdout };
+    const outage = outageKind(r.stdout);
+    if (outage) return { reviewer, outage, costUsd: 0, stdout: r.stdout };
     if (r.code !== 0 && !text) note = `claude review exited ${r.code}: ${r.stderr.slice(-200)}`;
   }
   const parsed = parseVerdict(text);

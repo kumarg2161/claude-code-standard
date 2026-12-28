@@ -200,7 +200,7 @@ test('ccs-pr: summary changes nothing, then one PR is created and later updated'
   addFeatures(d, [['002-bad', 'T020']]);
   assert.equal((await run(d, 'r1', { FAKE_BEHAVIOR: JSON.stringify({ T020: ['blocked'] }) }).done).code, 0);
   const sum = await pr(d, ['--summary']); assert.equal(sum.code, 0, sum.out);
-  assert.match(sum.out, /Demo feature/); assert.match(sum.out, /Left for a person:\*\* T003/); assert.match(sum.out, /Not in this PR[\s\S]*002-bad/);
+  assert.match(sum.out, /Demo feature/); assert.match(sum.out, /Left for a person:\*\* T003/); assert.match(sum.out, /Left out by the run[\s\S]*002-bad/);
   assert.equal(sum.gh.length, 0); assert.equal(g(origin, 'branch', '--list', 'ccs/*'), '');
 
   const first = await pr(d); assert.equal(first.code, 0, first.out);

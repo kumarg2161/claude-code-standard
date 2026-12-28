@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Raise ONE pull request for the batch branch that overnight runs built. Run by a person (or /ccs after they confirm).
-//   node ccs-pr.mjs [--repo <root>] [--summary] [--accept-sensitive]
+//   node ccs-pr.mjs [--repo <root>] [--summary] [--accept-sensitive] [--accept-partial]
 // Pushing can already start workflows, so changes to files that run on their own need a person first.
 // --summary prints what would be raised and changes nothing. Never force-pushes, never merges.
 import { writeFileSync } from 'node:fs';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import * as G from './lib/git.mjs';
 import { run, tail } from './lib/proc.mjs';
 import { readState, pendingFeatures } from './lib/batch.mjs';
+import { waitingOnHuman } from './lib/tasks.mjs';
 
 const die = (msg, code = 1) => { console.error(msg); process.exit(code); };
 
@@ -30,18 +31,22 @@ async function describe(repo, state, features) {
     const title = (spec.match(/^# Feature Spec:\s*(.+)$/m) || [, feature])[1].trim();
     titles.push(title);
     const reviews = (await G.gitOut(repo, ['ls-tree', '--name-only', state.branch, `specs/${feature}/review/`]) || '').split('\n').filter(Boolean).sort();
-    const human = tasks.filter(t => !t.done);
+    const waiting = waitingOnHuman(tasks), human = tasks.filter(t => !t.done && waiting.has(t.id));
+    const open = tasks.filter(t => !t.done && !waiting.has(t.id));
     sections.push([`## ${title} (\`specs/${feature}\`)`, '', ...tasks.map(t => `- [${t.done ? 'x' : ' '}] ${t.id} ${t.title}`),
       ...(human.length ? ['', `**Left for a person:** ${human.map(t => `${t.id}${t.reason ? ` (${t.reason})` : ''}`).join(', ')}`] : []),
+      ...(open.length ? ['', `**NOT FINISHED:** ${open.map(t => t.id).join(', ')}`] : []),
       ...(reviews.length ? ['', `Independent review: \`${reviews.at(-1)}\``] : [])].join('\n'));
   }
   const included = new Set(features.map(f => f.feature));
-  const leftOut = Object.entries(state.leftOut || {}).filter(([f]) => !included.has(f));
+  const leftOut = Object.entries(state.leftOut || {});
+  // Work in the batch that the runner did not accept: a later task failed, or something other than the runner put it there.
+  const partial = leftOut.filter(([f]) => included.has(f)).map(([f, why]) => `${f}: ${why}`);
   const title = titles.length === 1 ? titles[0] : `Overnight batch: ${titles.join(', ')}`;
-  const body = [`Built by unattended runs on \`${state.branch}\`. Each feature passed its tests and an independent review by a fresh session.`,
+  const body = [`Built by unattended runs on \`${state.branch}\`. ${partial.length ? 'WARNING: some work here was NOT accepted by the run; see the end.' : 'Each feature passed its tests and an independent review by a fresh session.'}`,
     ...sections,
-    ...(leftOut.length ? [`## Not in this PR\n\n${leftOut.map(([f, why]) => `- \`${f}\`: ${why}`).join('\n')}`] : [])].join('\n\n');
-  return { title: title.length > 200 ? `${title.slice(0, 197)}...` : title, body };
+    ...(leftOut.length ? [`## Left out by the run\n\n${leftOut.map(([f, why]) => `- \`${f}\`${included.has(f) ? ' (**partly in this PR**)' : ''}: ${why}`).join('\n')}`] : [])].join('\n\n');
+  return { title: title.length > 200 ? `${title.slice(0, 197)}...` : title, body, partial };
 }
 
 // Approved specs are committed locally, so how the PR is merged decides whether the next pull of base is clean.
@@ -65,6 +70,8 @@ async function main() {
 
   const scan = await run('bash', [SCAN, 'history', `${base}..${branch}`], { cwd: repo, timeoutMs: 120000, graceMs: 1000 });
   if (scan.code !== 0) die(`not pushed: possible secrets in the commits of ${branch}\n${scan.stdout || scan.stderr}\nRemove them from history, or add 'pragma: allowlist secret' to a false positive.`);
+  if (described.partial.length && !a.includes('--accept-partial'))
+    die(`not pushed: the batch holds work the run did not accept:\n  ${described.partial.join('\n  ')}\nFinish it with another run, or check the commits and run again with --accept-partial.`);
   if (risky.length && !a.includes('--accept-sensitive'))
     die(`not pushed: ${branch} changes files that can run by themselves:\n  ${risky.join('\n  ')}\nRead them (git diff ${base}...${branch}), then run again with --accept-sensitive.`);
 

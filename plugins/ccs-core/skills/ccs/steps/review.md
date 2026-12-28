@@ -24,6 +24,10 @@ Do not read the conversation that produced this change. Do not read 02-test-plan
 Do not add context, rationale, justification, or a summary of what you were trying to do. Do not
 tell it which parts you are confident about. Anything you volunteer, it will anchor on.
 
+Call the Agent tool with `run_in_background: false`: this step needs the result before anything else happens.
+Do not continue, commit, edit files or end your turn until `03-review.md` exists. If the agent was started in the
+background anyway, wait for it to finish.
+
 ## 3. On the result
 
 Read `03-review.md` when the subagent finishes and report the verdict and any UNMET criteria in chat.

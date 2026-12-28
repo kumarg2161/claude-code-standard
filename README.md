@@ -111,7 +111,8 @@ merge a plain pull conflicts on `tasks.md`; use `git pull --no-rebase -X theirs`
 | `--model M`, `--review-model M` | Models for the work and the review | Claude's default; review follows `--model` |
 | `--reviewer auto\|claude\|codex` | Who reviews | `auto`: Codex if installed |
 
-A rate limit or API outage is waited out (1, 5, then 15 minutes) and does not count against a task.
+A rate limit or API outage is waited out (1, 5, then 15 minutes) and does not count against a task. An account usage limit,
+empty credit or bad login stops the run at once, also without counting.
 
 Less common: `--repo`, `--outage-waits`, `--no-install`, `--plugin-dir`, `--no-auto-plugin-dirs`, `--user-settings`, `--claude-bin`, `--codex-bin`,
 `--run-id`. `--no-pr` is still accepted and does nothing.
@@ -146,7 +147,7 @@ per-task status/attempts/verdict/time/cost/commit, error excerpts, what is unpro
 
 ## Status: what is verified and what is not
 
-**Verified (automated, in `tests/`):** 68 node tests and 52 hook cases (`node --test tests/*.test.mjs`,
+**Verified (automated, in `tests/`):** 72 node tests and 58 hook cases (`node --test tests/*.test.mjs`,
 `/bin/bash tests/hooks.sh`), covering the tasks parser and linter, report rendering (including injection and truncated ledgers),
 and the runner and PR script against a fake `claude`/`gh` with real git: isolation, retries, BLOCKED, budget stop, SIGTERM,
 dry run, unapproved specs, the fix loop (review and gate), the run lock, environment filtering, pack discovery, test-setting changes, outages, the host side of contained runs

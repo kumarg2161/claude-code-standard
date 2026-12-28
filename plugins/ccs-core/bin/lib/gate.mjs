@@ -41,9 +41,23 @@ export async function testSettingChanges(wt, base, changes) {
   const text = async (ref, path) => await showFile(wt, ref, path) || '';
   const json = async (ref, path) => { try { return JSON.parse(await text(ref, path) || 'null'); } catch { return null; } };
   const testsPart = (path, s) => path.endsWith('.toml') ? (s.match(/^\[tool\.pytest[\s\S]*?(?=^\[(?!tool\.pytest)|(?![\s\S]))/m) || [''])[0] : (/\btest\s*:/.test(s) ? s : '');
+  // Did the component this file belongs to already have a test command when the branch started?
+  const testedAt = async (ref, file) => {
+    for (let d = dirname(file); ; d = dirname(d)) {
+      const at = n => (d === '.' ? n : `${d}/${n}`);
+      const pkg = await json(ref, at('package.json'));
+      if (pkg) return !!pkg.scripts?.test;
+      if (await text(ref, at('pyproject.toml'))) return true;
+      if (d === '.') return false;
+    }
+  };
   for (const [status, path, old] of changes) {
     if (VERIFY.test(path)) { out.push(`${status === 'A' ? 'added' : 'changed'} ${path}`); continue; }
-    if (status === 'A') continue;
+    if (status === 'A') { // normal for a new component; suspicious where tests already ran
+      const mixed = MIXED_CONFIG.test(path) && testsPart(path, await text('HEAD', path));
+      if ((TEST_CONFIG.test(path) && !/conftest\.py$/.test(path) || mixed) && await testedAt(from, path)) out.push(`added test settings ${path}`);
+      continue;
+    }
     if (status === 'D' && TEST_FILE.test(path)) out.push(`deleted test ${path}`);
     else if (status === 'R' && TEST_FILE.test(old) && !TEST_FILE.test(path)) out.push(`renamed test ${old} to ${path}`);
     else if (TEST_CONFIG.test(path)) out.push(`changed ${path}`);

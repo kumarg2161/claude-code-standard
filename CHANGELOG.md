@@ -11,6 +11,10 @@ versions follow [SemVer](https://semver.org/). All four plugins share one versio
 - Progress is copied out during the run; `--recover <run-id>` imports a cut-off one. The import backs up any branch it
   rewinds and refuses commits holding the model credential.
 - `ccs-pr.mjs` refuses to push secrets, and needs `--accept-sensitive` for workflow, hook or agent-settings changes.
+- An account usage limit, empty credit or bad login stops a run at once without failing tasks.
+- The PR summary names features the run did not accept, and `ccs-pr.mjs` needs `--accept-partial` to push their work.
+- Review and verification agents are waited for. Added test-runner settings need acceptance. Yarn, pnpm lint and pytest
+  commands are allowed, and `.env.example` can be edited.
 - Contained runs work with Yarn, and the network has no host-side address on Docker 27.1 or later.
 - Test detection no longer treats packages in the root `node_modules` as components of the project.
 - Sessions and test commands get only an approved list of environment variables; add others with `passEnv`.
