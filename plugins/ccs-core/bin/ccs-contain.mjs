@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Run ccs-run inside a container: its own clone, no host files or logins, and network only to listed hosts.
 //   node ccs-contain.mjs [ccs-run flags] [--egress host,host] [--credential-file <file>]
+//   node ccs-contain.mjs --recover <run-id>     take back the work of a run that was cut off
 // Needs Docker and ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`). Branches come back to this
 // repository; nothing is pushed.
 import { spawn, execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, rmSync, lstatSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -21,7 +22,7 @@ const CREDENTIALS = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'];
 const die = (msg, code = 2) => { console.error(msg); process.exit(code); };
 
 export function parseArgs(argv) {
-  const c = { repo: process.cwd(), base: null, egress: [], credentialFile: null, pluginDirs: [], runId: null, args: [], dryRun: false };
+  const c = { repo: process.cwd(), base: null, egress: [], credentialFile: null, pluginDirs: [], runId: null, args: [], dryRun: false, recover: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i], next = () => argv[++i] ?? die(`${a} needs a value`);
     if (a === '--repo') c.repo = resolve(next());
@@ -30,6 +31,7 @@ export function parseArgs(argv) {
     else if (a === '--credential-file') c.credentialFile = resolve(next());
     else if (a === '--plugin-dir') c.pluginDirs.push(resolve(next()));
     else if (a === '--run-id') c.runId = next();
+    else if (a === '--recover') c.recover = next();
     else if (['--claude-bin', '--codex-bin', '--user-settings', '--allow-host', '--no-auto-plugin-dirs'].includes(a)) die(`${a} is not available in a contained run`);
     else { c.args.push(a); if (a === '--dry-run') c.dryRun = true; }
   }
@@ -49,6 +51,12 @@ async function main() {
   const c = parseArgs(process.argv.slice(2));
   const repo = await G.toplevel(c.repo);
   if (!repo) die('not inside a git repository');
+  if (c.recover) {
+    if (!/^[\w.-]+$/.test(c.recover) || !existsSync(join(repo, '.ccs', 'contain', c.recover, 'host.json'))) die(`nothing to recover for run ${c.recover}`);
+    takeLock(repo);
+    await handBack(repo, c.recover);
+    return;
+  }
   if (c.credentialFile) for (const l of readFileSync(c.credentialFile, 'utf8').split('\n')) {
     const m = l.match(/^\s*(?:export\s+)?([A-Z_]+)\s*=\s*["']?([^"'\s]+)/);
     if (m && CREDENTIALS.includes(m[1])) process.env[m[1]] = m[2];
@@ -84,6 +92,7 @@ async function main() {
   const plugins = (await findPlugins({ core: PLUGIN, extra: c.pluginDirs, repo })).map(dir => ({ dir, name: dir === PLUGIN ? 'ccs-core' : pluginName(dir) }));
   const packArgs = plugins.filter(p => p.name !== 'ccs-core').flatMap(p => ['--plugin-dir', `/opt/ccs/plugins/${p.name}`]);
   const user = { name: await G.gitOut(repo, ['config', 'user.name']) || 'ccs', email: await G.gitOut(repo, ['config', 'user.email']) || 'ccs@localhost' };
+  writeFileSync(join(io, 'host.json'), JSON.stringify({ base, sent: [...sent] })); // outside what the container can see
   writeFileSync(join(io, 'in/job.json'), JSON.stringify({ base, runId, user, args: [...c.args, ...packArgs] }));
 
   let pass = []; try { pass = JSON.parse(readFileSync(join(repo, '.claude/ccs-run.json'), 'utf8')).passEnv || []; } catch { /* none */ }
@@ -92,6 +101,8 @@ async function main() {
   const env = [...creds, ...passed,
     `TZ=${Intl.DateTimeFormat().resolvedOptions().timeZone}`, // so --until 07:00 means your 07:00
     `HTTPS_PROXY=${proxyUrl}`, `HTTP_PROXY=${proxyUrl}`, `https_proxy=${proxyUrl}`, `http_proxy=${proxyUrl}`, `npm_config_proxy=${proxyUrl}`, `npm_config_https_proxy=${proxyUrl}`,
+    'NO_PROXY=localhost,127.0.0.1,::1', 'no_proxy=localhost,127.0.0.1,::1', // tests talk to their own servers
+    'COREPACK_NPM_REGISTRY=https://registry.npmjs.org', 'COREPACK_ENABLE_DOWNLOAD_PROMPT=0',
     'NODE_USE_ENV_PROXY=1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1', ...(pass.length ? [`CCS_PASS_ENV=${pass.join(',')}`] : [])];
 
   const network = `ccs-int-${id}`, proxy = `ccs-proxy-${id}`, name = `ccs-run-${id}`;
@@ -114,18 +125,35 @@ async function main() {
     await docker('rm', '-f', name, proxy); await docker('network', 'rm', network);
   }
 
-  // ---- take back only what we expect
-  const runDir = join(repo, '.ccs', 'runs', runId);
-  copyRecords(join(io, 'out/run'), runDir);
-  if (existsSync(join(io, 'out/repo.bundle'))) {
-    const { updated, kept } = await importBranches(repo, join(io, 'out/repo.bundle'), sent, runId);
-    if (updated.length) console.log(`Branches updated: ${updated.join(', ')}`);
-    for (const k of kept) console.log(`Kept your ${k.branch} (changed or checked out here); the run's version is ${k.incoming}`);
-  }
-  importState(join(io, 'out/batch.json'), repo, base);
-  if (existsSync(join(runDir, 'ledger.jsonl'))) console.log(`Report: ${writeReport({ ledgerPath: join(runDir, 'ledger.jsonl'), outDir: join(repo, 'ccs-reports') })}`);
-  rmSync(io, { recursive: true, force: true });
+  await handBack(repo, runId, creds.map(k => process.env[k]));
   process.exit(code ?? 1);
+}
+
+// Take back only what we expect. The staging folder is kept until everything in it has been read.
+async function handBack(repo, runId, secrets = []) {
+  const io = join(repo, '.ccs', 'contain', runId);
+  const host = JSON.parse(readFileSync(join(io, 'host.json'), 'utf8'));
+  const runDir = join(repo, '.ccs', 'runs', runId), bundleFile = join(io, 'out/repo.bundle');
+  const complete = existsSync(join(io, 'out/complete'));
+  copyRecords(join(io, 'out/run'), runDir);
+  let ok = true;
+  if (existsSync(bundleFile) && lstatSync(bundleFile).isFile()) { // a directory here would be a repository, not a bundle
+    try {
+      const { updated, kept, backups, held } = await importBranches(repo, bundleFile, new Map(host.sent), runId, secrets);
+      if (updated.length) console.log(`Branches updated: ${updated.join(', ')}`);
+      for (const k of kept) console.log(`Kept your ${k.branch} (changed or checked out here); the run's version is ${k.incoming}`);
+      for (const k of backups) console.log(`${k.branch} was rewritten by the run; its previous tip is ${k.backup}`);
+      for (const k of held) console.log(`NOT imported: ${k.branch} contains your model credential. Rotate it now. The commits are at ${k.incoming}; do not push them.`);
+    } catch (e) { console.error(e.message); ok = false; }
+  }
+  importState(join(io, 'out/batch.json'), repo, host.base);
+  if (existsSync(join(runDir, 'ledger.jsonl'))) {
+    try { console.log(`Report: ${writeReport({ ledgerPath: join(runDir, 'ledger.jsonl'), outDir: join(repo, 'ccs-reports') })}`); }
+    catch (e) { console.error(`could not write the report: ${e.message}`); }
+  }
+  if (!complete) console.log('The run was cut off; this is the work saved up to then. Start another run to continue.');
+  if (ok) rmSync(io, { recursive: true, force: true });
+  else console.log(`The run's files are kept in ${io}; retry with --recover ${runId}`);
 }
 
 if (isMain(import.meta.url)) main().catch(e => die(e.stack || String(e), 1));

@@ -11,5 +11,7 @@ Get a blocked, failed or left-out feature moving again.
    - **Test settings changed:** show the change with `git diff <base>...ccs/NNN-slug -- <files>`. If the user accepts it,
      give them the run command with `--accept-test-changes NNN`. Never accept it yourself.
    - **Merge conflict or rejected commit:** show the error and the worktree path; fix it with the user.
+   - **A contained run was cut off** and `.ccs/contain/<run-id>/` still exists: take its work back with
+     `node "<plugin>/bin/ccs-contain.mjs" --recover <run-id>`.
 4. Run `node "<plugin>/bin/ccs-lint.mjs" specs/NNN-slug`, then commit the spec changes locally, ending with the
    attribution line your session instructions give. Do not push.

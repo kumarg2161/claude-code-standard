@@ -11,7 +11,7 @@ export async function refsUnder(repo, prefix) {
 }
 
 // `sent` is what each branch pointed at when the run started. A branch changed here meanwhile is not overwritten.
-export async function importBranches(repo, bundle, sent, runId) {
+export async function importBranches(repo, bundle, sent, runId, secrets = []) {
   const inbox = `refs/ccs-incoming/${runId}`;
   const r = await G.git(repo, ['-c', 'fetch.fsckObjects=true', 'fetch', '-q', '--no-tags', bundle, `+refs/heads/ccs/*:${inbox}/*`]);
   if (r.code !== 0) throw new Error(`could not read the returned branches: ${r.stderr.trim()}`);
@@ -21,23 +21,38 @@ export async function importBranches(repo, bundle, sent, runId) {
     if (l.startsWith('worktree ')) wt = l.slice(9);
     if (l.startsWith('branch ')) checkedOut.set(l.slice(7), wt);
   }
-  const updated = [], kept = [];
+  const updated = [], kept = [], backups = [], held = [];
   for (const [ref, sha] of await refsUnder(repo, inbox)) {
     const name = `refs/heads/ccs/${ref.slice(inbox.length + 1)}`;
     if (!REF.test(name)) continue;
     const now = (await refsUnder(repo, name)).get(name);
     if (now === sha) { await G.git(repo, ['update-ref', '-d', ref]); continue; }
+    if (await mentions(repo, ref, now, secrets)) { held.push({ branch: name.slice(11), incoming: ref }); continue; }
     let free = !checkedOut.has(name);
     // a clean worktree an earlier host run left behind can simply go
     if (!free && resolve(checkedOut.get(name)).includes(join('.ccs', 'worktrees')) && !(await G.dirtyFiles(checkedOut.get(name))).length)
       free = (await G.git(repo, ['worktree', 'remove', '--force', checkedOut.get(name)])).code === 0;
     if (now !== sent.get(name) || !free) { kept.push({ branch: name.slice(11), incoming: ref }); continue; }
+    if (now && (await G.git(repo, ['merge-base', '--is-ancestor', now, sha])).code !== 0) { // never lose the old commits
+      const backup = `refs/ccs-backup/${name.slice('refs/heads/ccs/'.length)}-${runId}`;
+      if ((await G.git(repo, ['update-ref', backup, now])).code !== 0) { kept.push({ branch: name.slice(11), incoming: ref }); continue; }
+      backups.push({ branch: name.slice(11), backup });
+    }
     const u = await G.git(repo, ['update-ref', name, sha, now || '0'.repeat(40)]);
     if (u.code !== 0) { kept.push({ branch: name.slice(11), incoming: ref }); continue; }
     await G.git(repo, ['update-ref', '-d', ref]);
     updated.push(name.slice(11));
   }
-  return { updated, kept };
+  return { updated, kept, backups, held };
+}
+
+// Whether any commit this would add contains one of the secrets, even one a later commit removed.
+async function mentions(repo, ref, have, secrets) {
+  for (const s of secrets.filter(x => x && x.length >= 12)) {
+    const r = await G.git(repo, ['log', '--format=%H', '-1', '-S', s, ref, ...(have ? [`^${have}`] : ['--not', '--branches', '--remotes'])]);
+    if (r.code !== 0 || r.stdout.trim()) return true;
+  }
+  return false;
 }
 
 // Regular files with plain names only: a symlink in the output could point anywhere on the host.

@@ -1,14 +1,27 @@
 #!/usr/bin/env node
 // Raise ONE pull request for the batch branch that overnight runs built. Run by a person (or /ccs after they confirm).
-//   node ccs-pr.mjs [--repo <root>] [--summary]
+//   node ccs-pr.mjs [--repo <root>] [--summary] [--accept-sensitive]
+// Pushing can already start workflows, so changes to files that run on their own need a person first.
 // --summary prints what would be raised and changes nothing. Never force-pushes, never merges.
 import { writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as G from './lib/git.mjs';
 import { run, tail } from './lib/proc.mjs';
 import { readState, pendingFeatures } from './lib/batch.mjs';
 
 const die = (msg, code = 1) => { console.error(msg); process.exit(code); };
+
+const SCAN = resolve(dirname(fileURLToPath(import.meta.url)), '../hooks/scan-secrets.sh');
+// Files that can execute, or steer an agent, merely by being pushed or checked out.
+const SENSITIVE = /(^|\/)(\.github|\.claude|\.husky|\.vscode|\.devcontainer)\/|(^|\/)(\.mcp\.json|\.npmrc|\.yarnrc\.yml|\.pnpmfile\.cjs|CLAUDE\.md|AGENTS\.md|lefthook\.yml|\.gitmodules)$/;
+
+async function sensitive(repo, base, branch) {
+  const r = await G.git(repo, ['-c', 'core.quotePath=false', 'log', '--format=', '--name-only', '--no-renames', `${base}..${branch}`]);
+  if (r.code !== 0) die(`could not list what ${branch} changes: ${tail(r.stderr, 3)}`);
+  // .claude/verify.json and ccs-run.json are the toolkit's own, and the gate already holds changes to the first.
+  return [...new Set(r.stdout.split('\n').filter(f => SENSITIVE.test(f)))].sort();
+}
 
 async function describe(repo, state, features) {
   const titles = [], sections = [];
@@ -44,8 +57,16 @@ async function main() {
   if (!waiting.length) { console.log('No batch is waiting for a PR.'); return; }
   const { branch, base } = state;
   if (!branch.startsWith('ccs/batch-') || branch === base) die(`refusing to push ${branch}: only ccs/batch-* branches`);
-  const { title, body } = await describe(repo, state, waiting);
+  const described = await describe(repo, state, waiting);
+  const { title } = described;
+  const risky = await sensitive(repo, base, branch);
+  const body = risky.length ? `${described.body}\n\n## Check these first\n\nFiles that can run or steer tools by themselves:\n${risky.map(f => `- \`${f}\``).join('\n')}` : described.body;
   if (a.includes('--summary')) { console.log(`Batch ${branch} -> ${base}\nTitle: ${title}\n\n${body}`); return; }
+
+  const scan = await run('bash', [SCAN, 'history', `${base}..${branch}`], { cwd: repo, timeoutMs: 120000, graceMs: 1000 });
+  if (scan.code !== 0) die(`not pushed: possible secrets in the commits of ${branch}\n${scan.stdout || scan.stderr}\nRemove them from history, or add 'pragma: allowlist secret' to a false positive.`);
+  if (risky.length && !a.includes('--accept-sensitive'))
+    die(`not pushed: ${branch} changes files that can run by themselves:\n  ${risky.join('\n  ')}\nRead them (git diff ${base}...${branch}), then run again with --accept-sensitive.`);
 
   if (!await G.gitOut(repo, ['remote', 'get-url', 'origin'])) die('no "origin" remote to push to');
   const bodyFile = join(repo, '.ccs', 'batch-pr-body.md'); writeFileSync(bodyFile, body);

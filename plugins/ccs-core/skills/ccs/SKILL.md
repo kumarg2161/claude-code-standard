@@ -76,6 +76,8 @@ not ready, or a fix needs a product decision, show the findings and ask.
 Overnight runs collect finished features on a local batch branch and push nothing. Show
 `node "<plugin>/bin/ccs-pr.mjs" --summary`, including what was left out, and ask with AskUserQuestion: "Raise the PR" or
 "Not yet". Only on "Raise the PR" run `node "<plugin>/bin/ccs-pr.mjs"` and give the user the link. Never merge it.
+If it refuses because files can run by themselves (workflows, hooks, agent settings), show their diff and ask the user
+about those files specifically. Add `--accept-sensitive` only on their yes. If it reports a secret, do not work around it.
 
 ## Stops
 

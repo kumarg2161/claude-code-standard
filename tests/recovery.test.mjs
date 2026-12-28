@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { g, makeRepo, oneTask, run, runner, feature, callsOf, ledgerOf, inBranch, TASKS } from './helpers.mjs';
 import { parseTasks } from '../plugins/ccs-core/bin/lib/tasks.mjs';
 import { installPlan } from '../plugins/ccs-core/bin/lib/install.mjs';
+import { changedFiles, testSettingChanges } from '../plugins/ccs-core/bin/lib/gate.mjs';
+import { isOutage } from '../plugins/ccs-core/bin/lib/outage.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const solo = () => makeRepo({ tasks: oneTask('T001') }).d;
@@ -109,4 +111,40 @@ test('fix-session notes reach the ledger, the report and the next reviewer', asy
   assert.deepEqual(feature(d, '001-demo').notes.map(n => n.kind), ['WONTFIX', 'NEEDS-HUMAN']);
   assert.equal(reviews(logs.claude)[1].claims, 'WONTFIX F-1');
   assert.match(readFileSync(join(d, 'ccs-reports/latest.html'), 'utf8'), /which limit applies/);
+});
+
+test('adding verify.json, disabling a test by renaming it, or vite test settings need a person', async () => {
+  for (const write of [{ '.claude/verify.json': '{"test":"true"}' }, { 'vite.config.ts': 'export default { test: { include: [] } }\n' }]) {
+    const d = solo();
+    if (write['vite.config.ts']) { writeFileSync(join(d, 'vite.config.ts'), 'export default { test: {} }\n'); commitAll(d, 'vite'); }
+    const { done, logs } = run(d, 'r1', { FAKE_WRITE: JSON.stringify(write) }); assert.equal((await done).code, 0);
+    assert.match(feature(d, '001-demo').reason || '', /changes how code is tested/);
+    assert.equal(reviews(logs.claude).length, 0);
+  }
+  const d = solo(); writeFileSync(join(d, 'a.test.js'), 'x\n'); commitAll(d, 'test');
+  const base = g(d, 'rev-parse', 'HEAD'); g(d, 'mv', 'a.test.js', 'a.off.js'); commitAll(d, 'off');
+  assert.match((await testSettingChanges(d, base, await changedFiles(d, base)))[0], /renamed test/);
+});
+
+test('a session that writes its own review does not count as done', async () => {
+  const d = solo();
+  const { done } = run(d, 'r1', { FAKE_WRITE: JSON.stringify({ 'specs/001-demo/review/pr-review-round1.md': 'Verdict: APPROVED\n' }) }); assert.equal((await done).code, 0);
+  assert.match(feature(d, '001-demo').tasks[0].error, /only the reviewer/);
+});
+
+test('files a test run rewrites do not undo the work', async () => {
+  const d = solo();
+  writeFileSync(join(d, 'out.txt'), 'committed\n'); writeFileSync(join(d, 'test.js'), "require('fs').writeFileSync('out.txt', 'rewritten')\n"); commitAll(d, 'noisy test');
+  const { done } = run(d, 'r1', { FAKE_REVIEW: JSON.stringify(['changes', 'approved']) }); assert.equal((await done).code, 0);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'src/fixed.txt'));
+});
+
+test('outage costs count, and an ordinary failure mentioning 500 is not an outage', async () => {
+  assert.ok(isOutage(JSON.stringify({ is_error: true, result: 'API Error: 529 overloaded_error' })));
+  assert.ok(!isOutage(JSON.stringify({ is_error: true, result: 'Expected 200, got 500 from the handler' })));
+  const d = solo();
+  const r = runner(d, ['--budget-usd', '3', '--run-id', 'r1', '--outage-waits', '0,0,0,0'], { FAKE_BEHAVIOR: JSON.stringify({ T001: ['outage'] }), FAKE_COST: '2' });
+  assert.equal((await r.done).code, 0);
+  assert.equal(ledgerOf(d).find(x => x.ev === 'stop').reason, 'budget');
 });

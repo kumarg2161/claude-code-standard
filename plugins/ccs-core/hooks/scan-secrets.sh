@@ -3,7 +3,8 @@
 #   PreToolUse Bash(git commit*) -> scan-secrets.sh staged    (before the commit)
 #   Stop                         -> scan-secrets.sh worktree  (safety net)
 #
-# Usage: scan-secrets.sh [staged|worktree]
+# Usage: scan-secrets.sh [staged|worktree|history <from>..<to>]
+#   history: every line any commit in the range added, so a secret removed later is still found (used before a push).
 # Exit 0 = clean. Exit 1 = findings printed to stdout as "path:line: rule".
 #
 # Suppress a known-false positive by putting this on the line:
@@ -18,7 +19,10 @@ cd "$ROOT" || exit 0
 
 # v1 used `git diff --name-only HEAD`, which sees zero untracked files — the
 # single most likely place a new secret lands. Include them here.
-if [ "$MODE" = "staged" ]; then
+RANGE="${2:-}"
+if [ "$MODE" = "history" ]; then
+  FILES=$(git -c core.quotePath=false log --format= --name-only --diff-filter=ACMR "$RANGE" 2>/dev/null | sort -u) || exit 1
+elif [ "$MODE" = "staged" ]; then
   FILES=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null)
 else
   FILES=$( { git diff --name-only --diff-filter=ACMR HEAD 2>/dev/null
@@ -68,9 +72,14 @@ skipped() {
 
 # Everything to check goes into one file, with "path<TAB>line" at the same position in a second one, so each rule
 # runs once however many files changed.
-if [ "$MODE" = "staged" ]; then
+added_lines() {
+  if [ "$MODE" = "history" ]; then git -c core.quotePath=false log -p --format= -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR "$RANGE"
+  else git -c core.quotePath=false diff --cached -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR; fi
+}
+
+if [ "$MODE" = "staged" ] || [ "$MODE" = "history" ]; then
   # A commit is judged on the lines it adds, so an old line cannot block every later commit to its file.
-  git -c core.quotePath=false diff --cached -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR 2>/dev/null |
+  added_lines 2>/dev/null |
     awk -v text="$TMP/text" -v where="$TMP/where" -v max="$MAX_BYTES" '
       /^diff --git /{h=0; next}
       !h && /^\+\+\+ /{f=substr($0,7); sub(/\t$/,"",f); next}

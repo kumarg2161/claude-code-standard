@@ -37,6 +37,7 @@ export function summarize(events, { now = new Date() } = {}) {
       case 'review': { const f = F(e.feature); f.reviews.push({ round: e.round, reviewer: e.reviewer, verdict: e.verdict,
         counts: e.counts || {}, costUsd: e.costUsd ?? 0, artifact: e.artifact ?? null, note: e.note ?? null });
         run.spentUsd += e.costUsd ?? 0; run.reviewer = e.reviewer; break; }
+      case 'spend': { run.spentUsd += e.costUsd ?? 0; break; }
       case 'fix': { run.spentUsd += e.costUsd ?? 0; break; }
       case 'fix_note': { F(e.feature).notes.push({ kind: e.kind, id: e.id, round: e.round, text: e.text }); break; }
       case 'gate': { F(e.feature).gate = { ok: e.ok, rows: e.rows || [] }; break; }

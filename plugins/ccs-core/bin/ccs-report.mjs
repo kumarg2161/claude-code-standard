@@ -10,7 +10,8 @@ import { renderReport } from './lib/report.mjs';
 
 export function writeReport({ ledgerPath, outDir }) {
   const events = readLedger(ledgerPath);
-  const runId = events.find(e => e.ev === 'run_start')?.runId || basename(dirname(ledgerPath));
+  // The ledger's content may come from a contained run, so the file name comes from its folder, never from inside it.
+  const runId = basename(dirname(resolve(ledgerPath))).replace(/[^\w.-]/g, '_').replace(/^\.+/, '') || 'run';
   mkdirSync(outDir, { recursive: true });
   const file = join(outDir, `${runId}.html`);
   writeFileSync(file, renderReport(events));

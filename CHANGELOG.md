@@ -8,6 +8,9 @@ versions follow [SemVer](https://semver.org/). All four plugins share one versio
 ### Contained unattended runs (breaking)
 - New `bin/ccs-contain.mjs` runs a batch in Docker: own clone, no host files or logins, network limited to listed hosts.
   `ccs-run.mjs` now needs `--allow-host` to run directly. The launchd template must point at `ccs-contain.mjs`.
+- Progress is copied out during the run; `--recover <run-id>` imports a cut-off one. The import backs up any branch it
+  rewinds and refuses commits holding the model credential.
+- `ccs-pr.mjs` refuses to push secrets, and needs `--accept-sensitive` for workflow, hook or agent-settings changes.
 - Sessions and test commands get only an approved list of environment variables; add others with `passEnv`.
 
 ### Gate and recovery

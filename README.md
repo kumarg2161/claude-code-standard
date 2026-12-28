@@ -68,7 +68,8 @@ caffeinate -i node <plugin>/bin/ccs-contain.mjs --until 07:00 --budget-usd 40
 
 **The run happens in a container.** It executes code an agent just wrote, so it gets its own clone of the repo, never your
 home folder or logins, and a network that reaches only `api.anthropic.com` and `registry.npmjs.org` (add more with
-`--egress host,host`). Branches and the report come back to your repo when it ends. Start Docker first, and give it a model
+`--egress host,host`). Branches and the report come back to your repo when it ends. Progress is copied out as it goes; if
+the run is cut off, the work saved so far is imported, or take it back with `--recover <run-id>`. Start Docker first, and give it a model
 credential: `ANTHROPIC_API_KEY`, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, set in the environment or in a
 private file passed with `--credential-file`. The image holds Node, git, python3, npm, pnpm and yarn; a project that needs
 other tools or services (Bun, Python packages, a database) needs its own additions to `container/Dockerfile`.
@@ -80,7 +81,8 @@ other tools or services (Bun, Python packages, a database) needs its own additio
 3. A feature joins the batch when every task that does not need a person is done, every changed component has a test command
    and its tests pass, it did not change how code is tested, and the review is APPROVED.
    Otherwise it stays on its own local branch, the report says why, and features that depend on it are skipped.
-4. Nothing is pushed. In the morning `/ccs-core:ccs` shows the batch and, when you confirm, pushes it and opens one PR.
+4. Nothing is pushed. In the morning `/ccs-core:ccs` shows the batch and, when you confirm, pushes it and opens one PR. It
+   refuses to push secrets, and asks you separately about workflow, hook and agent-settings files.
 5. Until that PR is in the base branch, later runs keep adding to the same batch.
 
 **Why one PR.** A PR per feature meant a dependent feature had to wait for a merge, and each PR ran your GitHub Actions on
@@ -137,13 +139,14 @@ what enforces it, and which ones are only instructions.
 ## The report
 
 `ccs-reports/<run-id>.html` (and `latest.html`), written even if the run is killed. Generated from an append-only
-ledger by code, so no model can alter it: outcome and stop reason, spend vs budget, the batch branch, which features are in or left out and why, review verdicts,
+ledger by code, so no model writes it (in a contained run the ledger comes from inside the container, which agent code
+could tamper with): outcome and stop reason, spend vs budget, the batch branch, which features are in or left out and why, review verdicts,
 per-task status/attempts/verdict/time/cost/commit, error excerpts, what is unproven or human-only, and next actions.
 `/ccs-core:ccs-status-report` regenerates it from any ledger. It is git-excluded so it never lands in a PR.
 
 ## Status: what is verified and what is not
 
-**Verified (automated, in `tests/`):** 57 node tests and 52 hook cases (`node --test tests/*.test.mjs`,
+**Verified (automated, in `tests/`):** 67 node tests and 52 hook cases (`node --test tests/*.test.mjs`,
 `/bin/bash tests/hooks.sh`), covering the tasks parser and linter, report rendering (including injection and truncated ledgers),
 and the runner and PR script against a fake `claude`/`gh` with real git: isolation, retries, BLOCKED, budget stop, SIGTERM,
 dry run, unapproved specs, the fix loop (review and gate), the run lock, environment filtering, pack discovery, test-setting changes, outages, the host side of contained runs
@@ -169,7 +172,9 @@ evidence, a fresh-session review that stayed out of the implementer's notes, `ma
 - A task can exceed its budget slightly before the harness stops it; cost figures are client-side estimates.
 - The runner stops *starting* work at `--until`; a running task may finish up to `--task-timeout-min`.
 - A batch is one PR: you cannot merge one of its features without the others.
-- Code in a contained run can still read the model credential and the repo, and reach the allowed hosts.
+- Code in a contained run can still read the model credential and the repo, and reach the allowed hosts. It runs as the
+  same user as the runner, so it could also forge the ledger or the batch: **treat a batch as unreviewed until you read it.**
+- Packages that need a sibling built first (`dist`) need that build inside their test command; the gate runs no build step.
 - A run uses your local base branch and does not fetch. Pull it after merging, or the next run keeps adding to the old batch.
 - Compound shell commands (`a; b`) do not match allow rules and are denied. See `docs/AUTONOMY.md`.
 

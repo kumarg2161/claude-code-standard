@@ -4,7 +4,8 @@ FROM node:${NODE_VERSION}-bookworm-slim
 ARG CLAUDE_VERSION=latest
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git jq python3 ripgrep procps \
  && rm -rf /var/lib/apt/lists/* \
- && npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}" pnpm yarn --force
+ && npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}" \
+ && corepack enable  # pnpm and yarn in the version each project pins
 RUN mkdir -p /work /opt/ccs/plugins && chmod 1777 /work
 ENV CCS_CONTAINER=1
 USER node

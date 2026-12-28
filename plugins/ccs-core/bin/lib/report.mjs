@@ -6,7 +6,7 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const dur = ms => { if (!ms) return '0s'; const s = Math.round(ms / 1000); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
   return h ? `${h}h ${m}m` : m ? `${m}m ${r}s` : `${r}s`; };
 const usd = n => `$${(n || 0).toFixed(2)}`;
-const when = iso => iso ? new Date(iso).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC') : '';
+const when = iso => iso && !Number.isNaN(Date.parse(iso)) ? new Date(iso).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC') : '';
 
 const STATUS_LABEL = { DONE: 'Done', FAILED: 'Failed', BLOCKED: 'Blocked', 'SKIPPED-HUMAN': 'Human task', 'NOT-STARTED': 'Not started',
   'ALREADY-DONE': 'Already done', 'IN-BATCH': 'In batch', 'LEFT-OUT': 'Left out', MERGED: 'Merged', PENDING: 'Pending', RUNNING: 'Incomplete' };

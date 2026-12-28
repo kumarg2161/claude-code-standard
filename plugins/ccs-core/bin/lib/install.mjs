@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 
 const LOCKS = [['pnpm-lock.yaml', 'pnpm', ['install', '--frozen-lockfile']], ['package-lock.json', 'npm', ['ci']],
   ['yarn.lock', 'yarn', ['install', '--immutable']], ['bun.lock', 'bun', ['install', '--frozen-lockfile']], ['bun.lockb', 'bun', ['install', '--frozen-lockfile']]];
-const SKIP = new Set(['node_modules', '.git', '.ccs', 'dist', 'build', 'target', '.next', 'vendor']);
+const SKIP = new Set(['node_modules', '.git', '.ccs', 'dist', 'build', 'target', '.next', 'vendor', 'fixtures', '__fixtures__', 'examples', 'templates']);
 
 export function installPlan(root, depth = 3) {
   const out = [];

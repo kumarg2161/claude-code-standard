@@ -94,7 +94,7 @@ export async function reviewOnce({ wt, feature, base, round, runDir, cfg, plugin
     writeFileSync(join(logs, `review-r${round}.claude.json`), r.stdout);
     try { const j = JSON.parse(r.stdout); text = String(j.result || ''); cost = j.total_cost_usd || 0; } catch { text = r.stdout; }
     reviewer = 'claude';
-    if (isOutage(r.stdout)) return { reviewer, outage: true, costUsd: 0 };
+    if (isOutage(r.stdout)) return { reviewer, outage: true, costUsd: 0, stdout: r.stdout };
     if (r.code !== 0 && !text) note = `claude review exited ${r.code}: ${r.stderr.slice(-200)}`;
   }
   const parsed = parseVerdict(text);

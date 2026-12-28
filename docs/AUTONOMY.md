@@ -3,7 +3,8 @@
 `ccs-run.mjs` works through approved specs unattended and collects the finished features on a local batch branch. It
 pushes nothing; a person raises the PR. This page lists every
 guardrail, **what enforces it**, and **where it is tested**. "Enforced by the runner" means a script
-does it, so no model can talk its way past it. "Enforced by the harness" means Claude Code's
+does it, so a model cannot talk its way past it. It can still be tampered with by code that runs as the same user; see
+Containment. "Enforced by the harness" means Claude Code's
 permission system or a hook does it: it stops the direct command, not every way of reaching the same effect. "Instruction only" means the model is asked to behave and
 nothing stops it. Those are marked, because they are the weak ones.
 
@@ -42,8 +43,16 @@ later, with you present: /ccs-core:ccs -> summary -> you confirm -> ccs-pr.mjs p
 
 Coming back, the host takes only `ccs/*` branches, the ledger, logs and batch state. A branch you changed or checked out
 meanwhile is not overwritten. **What this does not do:** code inside can read the model credential and the repository,
-and can send them to an allowed host; use a credential with a spend limit. The commits themselves are still untrusted
-until you review them. Interactive work is not contained. `ccs-run.mjs` refuses to run outside the container without
+and can send them to an allowed host; use a credential with a spend limit.
+
+**The container protects your machine, not the verdict.** Agent code runs as the same user as the runner, so hostile or
+badly wrong code could change the ledger, the batch branch or the review artifacts. The controls it cannot reach are on the
+host and on GitHub: the import keeps a backup of anything it rewinds and refuses commits holding your model credential;
+`ccs-pr.mjs` refuses secrets and holds workflow, hook and agent-settings files; and your review and required CI decide what
+is merged. Read the whole diff before merging.
+
+The proxy checks the TLS server name against the host list. That was tested without Docker; on Linux an internal network
+may still reach services on the host through the bridge address, and Docker may resolve DNS for the container. Interactive work is not contained. `ccs-run.mjs` refuses to run outside the container without
 `--allow-host`.
 
 ## Batch rules
@@ -82,7 +91,8 @@ until you review them. Interactive work is not contained. `ccs-run.mjs` refuses 
 | One run at a time per repository | Runner (`.ccs/run.lock`) | A lock left by a killed run is taken over. Tested. |
 | A red gate is repaired or reported | Runner | The failing output goes to a fresh fix session before any review, within `--review-rounds`. Not for a feature that cannot join the batch anyway. Tested. |
 | A changed component needs a test command | Runner | A lint or typecheck alone does not pass. It checks that a command ran, not that it tests the change. Tested. |
-| Changed test scripts, runner config, `verify.json` or deleted tests need a person | Runner | Left out until `--accept-test-changes NNN`. Edits **inside** a test file, such as removed assertions, are not detected: read them in the PR. Tested. |
+| Changed test scripts, runner config, `verify.json` or deleted tests need a person | Runner | Left out until `--accept-test-changes NNN`. It looks at known file names; edits **inside** a test file, such as removed assertions, are not detected: read them in the PR. Tested. |
+| Secrets and self-running files are not pushed unasked | `ccs-pr.mjs`, on your machine | Secrets in any commit block the push. Workflow, hook, editor and agent-settings files need `--accept-sensitive`. Tested. |
 | Unreadable task lines stop the feature | Runner and `ccs-lint` | A checkbox line that is not a task, or a task without `deps:`. Tested. |
 | A rejected commit is not ignored | Runner | The feature is left out with git's message. Hooks are never skipped. Tested. |
 | Outages do not count as failures | Runner | Retries after 1, 5 and 15 minutes, within `--until`. Recognised from the CLI's error text, so a new wording could be missed. Tested with a fake. |
@@ -95,7 +105,8 @@ until you review them. Interactive work is not contained. `ccs-run.mjs` refuses 
 | Time box | Runner `--until`; per-task timeout with SIGINT, then SIGTERM, then SIGKILL of the process group | Tested: `SIGTERM` mid-task. Runs stop **starting** work at the deadline; a running task may finish up to its timeout. |
 | Retry caps and stop on repeated failure | Runner: 3 attempts per task, 2 review rounds, stop after 3 failures in a row | A timeout is not retried. |
 | A report always exists | Runner `finally` + signal handlers + `exit` handler | Tested: SIGTERM mid-task still produces the report. SIGKILL of the runner itself cannot be caught; the ledger is append-only, so `ccs-status-report` can rebuild the report afterwards. |
-| The report cannot be written by the model | Report is rendered from the ledger by code; all values HTML-escaped; no scripts | Tested incl. script-injection text in task titles and errors. |
+| The report is not written by the model | Report is rendered from the ledger by code; all values HTML-escaped; no scripts | Tested incl. script-injection text in task titles and errors. |
+| A cut-off contained run keeps its progress | Runner in the container, `ccs-contain.mjs` | Copied out every 30 seconds; `--recover <run-id>` if the host process was killed. Tested with a fake docker. |
 | Reports and scratch never land in a PR | `.ccs/` and `ccs-reports/` go in `.git/info/exclude` (shared by worktrees) | Tested: `git status` clean in the main checkout after a run. |
 | Tasks that need judgment are never run | `autonomy: human` in `tasks.md`; `ccs-lint` rejects risky wording on an `auto` task unless a reason is written | Lint is keyword-based: it will miss a risky task that does not use the words. Review the `auto` list at final approval. |
 

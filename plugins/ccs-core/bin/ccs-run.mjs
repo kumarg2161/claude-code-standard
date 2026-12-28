@@ -151,6 +151,8 @@ async function main() {
     for (let i = 0; ; i++) {
       const r = await call();
       if (!r.outage) return r;
+      let cost = 0; try { cost = Number(JSON.parse(r.stdout).total_cost_usd) || 0; } catch { /* */ }
+      if (cost) { st.spent += cost; L.add('spend', { label, costUsd: cost }); }
       const wait = cfg.outageWaits[i];
       if (wait === undefined || (until && Date.now() + wait * 1000 >= until)) { st.stop = wait === undefined ? 'outage' : 'time'; return r; }
       L.add('outage', { label, waitSec: wait });
@@ -483,11 +485,13 @@ async function runTask(ctx) {
     const headNow = await G.head(wt);
     const dirty = await G.dirtyFiles(wt);
     const committed = headNow && headNow !== preHead;
+    const wroteReview = committed && await touchesReview(wt, preHead, feature);
 
     let status, error = null, reason = null;
     if (blocked) { status = 'BLOCKED'; reason = blocked.slice(0, 600); }
     else if (r.timedOut) { status = 'FAILED'; error = `timed out after ${cfg.taskTimeoutMin} min`; }
     else if (r.spawnError) { status = 'FAILED'; error = `could not start ${cfg.claudeBin}: ${tail(r.stderr, 3)}`; }
+    else if (wroteReview) { status = 'FAILED'; error = `it wrote into specs/${feature}/review/, which only the reviewer may do`; }
     else if (verdict === 'PASS' && committed && !dirty.length && !isError) status = 'DONE';
     else {
       status = 'FAILED';
@@ -546,6 +550,9 @@ function gateFindings(runDir, feature, gate) {
 }
 
 // ------------------------------------------------------------------ re-runs
+// Only the runner writes review/: a session's own "APPROVED" file must never be taken for a review.
+const touchesReview = async (wt, from, feature) => !!(await G.gitOut(wt, ['log', '--format=%H', `${from}..HEAD`, '--', `specs/${feature}/review`]));
+
 // A saved review still counts when no task ran and the review commit is still the tip of the branch.
 async function priorReview(wt, feature) {
   const head = await G.head(wt);
@@ -561,7 +568,12 @@ async function priorReview(wt, feature) {
 // ------------------------------------------------------------------ review -> fix -> batch
 async function finishFeature(ctx) {
   const { cfg, repo, base, batch, feature, wt, branch, L, st, runDir, unfinished, failedCount, stopWhy, settingsFile, pluginDirs } = ctx;
-  const gateNow = async () => { const g = await runGate({ cfg, wt, base, runDir, feature }); L.add('gate', { feature, ok: g.ok, rows: g.rows, altered: g.altered }); return g; };
+  const gateNow = async () => {
+    const before = await G.head(wt);
+    const g = await runGate({ cfg, wt, base, runDir, feature });
+    if ((await G.dirtyFiles(wt)).length) await G.resetHard(wt, before); // snapshots, reports, `lint --fix`
+    L.add('gate', { feature, ok: g.ok, rows: g.rows, altered: g.altered }); return g;
+  };
   let gate = await gateNow();
   let verdict = 'NONE';
   // A feature that cannot join the batch whatever a reviewer says gets no paid sessions.
@@ -614,7 +626,8 @@ async function finishFeature(ctx) {
     st.spent += cost; L.add('fix', { feature, round: fixes, cause, costUsd: cost, exitCode: r.code });
     mkdirSync(join(runDir, 'logs', feature), { recursive: true });
     writeFileSync(join(runDir, 'logs', feature, `fix-r${fixes}.json`), r.stdout);
-    if ((await G.dirtyFiles(wt)).length) await G.resetHard(wt, preHead);
+    if (await touchesReview(wt, preHead, feature)) await G.resetHard(wt, preHead);
+    else if ((await G.dirtyFiles(wt)).length) await G.resetHard(wt, await G.head(wt)); // keep commits, drop leftovers
     verdict = 'NONE'; // the code changed (or the gate is still red): an earlier verdict no longer covers it
     gate = await gateNow();
   }
