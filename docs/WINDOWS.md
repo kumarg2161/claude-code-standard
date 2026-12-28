@@ -22,8 +22,8 @@ If Git Bash is installed but not detected, set it in `settings.json`:
   (`C:Usersmex.sh: command not found`). The plugin registers hooks as `bash "${CLAUDE_PLUGIN_ROOT}/hooks/x.sh"`.
   **Whether `CLAUDE_PLUGIN_ROOT` expands to a backslash path on Windows is unverified.** If hooks never fire, this is the first suspect.
 - **CRLF breaks shell scripts** (`\r: command not found`). `.gitattributes` forces LF on `*.sh`; check line endings if you edit a hook in Notepad.
-- **The runner** (`bin/ccs-run.mjs`) is Node and avoids shell-specific code, but it runs `git`, `gh`, `pnpm` and `bash` (for
-  `detect-verify.sh`) by name. It has not been run on Windows.
+- **The runner** (`bin/ccs-run.mjs`) is Node and avoids shell-specific code, but it runs `git`, `pnpm` and `bash` (for
+  `detect-verify.sh`) by name. **The PR script** (`bin/ccs-pr.mjs`) runs `git` and `gh`. Neither has been run on Windows.
 - Keep repos on a local drive. On a mapped share, `git rev-parse --show-toplevel` can return a UNC path that Git Bash handles poorly.
 - The VS Code extension has a known issue reporting "requires git-bash" despite Git Bash being installed. The CLI works in the same environment.
 - Windows and WSL keep **separate** Claude configs (`C:\Users\you\.claude` vs `\\wsl$\...\.claude`). Check `claude doctor` and `/status`

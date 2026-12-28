@@ -1,12 +1,6 @@
----
-description: Turn an approved plan's acceptance criteria into executable checks, red-first for bugs.
----
-
 Produce the test plan for the active work item.
 
 ## 1. Load
-
-Run `rm -f .ccs/handoff` first.
 
 Read `.ccs/active` for the task directory (`<task-dir>`), then read `<task-dir>/01-plan.md`.
 
@@ -15,7 +9,7 @@ Read nothing else from the conversation history — the plan file is the contrac
 
 ## 2. Determine the runner
 
-Run `"${CLAUDE_PLUGIN_ROOT}/scripts/detect-verify.sh"` from the repo root. It prints one TSV row per check:
+Run `"<plugin>/scripts/detect-verify.sh"` from the repo root. It prints one TSV row per check:
 
 ```
 dir<TAB>stack<TAB>kind<TAB>command
@@ -105,7 +99,4 @@ verification stage cannot prove automatically.>
 State in chat: how many ACs, how many checks, which are automated vs manual, and the red-first
 result.
 
-If the user ran this command directly (not as a step of `/ccs-work`), write `<task-dir>` (and nothing
-else) to `.ccs/handoff`, so the Stop hook lets you hand back before verification. Inside `/ccs-work`, do not.
-
-Then stop. Do not implement.
+Implementation is the next step, not part of this one.

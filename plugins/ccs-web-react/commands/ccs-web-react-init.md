@@ -4,7 +4,7 @@ description: One-time wiring of the React web pack into this project: constituti
 
 Wire the `ccs-web-react` pack into this repository. Idempotent; append, never overwrite; show the diff.
 
-1. Require `.specify/memory/constitution.md` (else tell the user to run `/ccs-core:ccs-init` first).
+1. Require `.specify/memory/constitution.md` (else tell the user to run `/ccs-core:ccs` first).
 2. **Constitution.** If the file does not already contain `<!-- ccs-web-react -->`, insert the contents of
    `${CLAUDE_PLUGIN_ROOT}/templates/articles.md` between the `<!-- PACK:BEGIN -->` and `<!-- PACK:END -->` markers.
 3. **Verification.** Read the component's own `package.json` (and `pnpm-workspace.yaml`). If it already defines a `test` script, `.claude/verify.json`

@@ -59,17 +59,10 @@ gate() { # $1=expected-exit $2=label
   cd "$REPO" && check stop-require-verification.sh '{}' "$1" "gate: $2"; cd "$ROOT"
 }
 gate 2 'active and unverified'
-echo "$T" > "$REPO/.ccs/handoff"
-gate 0 'handed off by standalone testplan/implement'
-echo specs/other > "$REPO/.ccs/handoff"
-gate 2 'handoff for a different task'
-echo "$T" > "$REPO/.ccs/handoff"
 printf 'VERDICT: FAIL\n' > "$REPO/$T/04-verification.md"
-touch -t 202001010000 "$REPO/$T/04-verification.md"
-gate 0 'handoff newer than an old FAIL verdict'
-touch -t 202001010000 "$REPO/.ccs/handoff"
-touch "$REPO/$T/04-verification.md"
-gate 2 'FAIL verdict newer than the handoff'
+gate 2 'FAIL verdict'
+printf 'VERDICT: PASS\n' > "$REPO/$T/04-verification.md"
+gate 0 'PASS verdict'
 rm -rf "$REPO"
 
 rm -f "$CLAUDE_HOOK_LOG"

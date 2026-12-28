@@ -5,6 +5,35 @@ versions follow [SemVer](https://semver.org/). All four plugins share one versio
 
 ## [Unreleased]
 
+### Changed (breaking)
+- **One entry point, `/ccs-core:ccs`.** It works out the next step, runs it, and stops only for questions, the spec check and
+  approvals. Step instructions moved to `skills/ccs/steps/`. The first use sets up the repo.
+
+| Old command (`/ccs-core:`) | Now |
+|---|---|
+| `ccs-init`, `ccs-specify`, `ccs-clarify`, `ccs-plan`, `ccs-tasks`, `ccs-analyze`, `ccs-approve` | `ccs <feature idea>` |
+| `ccs-work`, `ccs-task-plan`, `ccs-testplan`, `ccs-implement`, `ccs-review`, `ccs-verify` | `ccs <bug or small change>` |
+| `ccs-work-abandon`, `ccs-constitution` | ask `ccs` |
+| `ccs-run-task`, `ccs-run-fix` | internal to the runner |
+
+- **Overnight runs no longer push or open PRs.** Finished features collect on one local `ccs/batch-<run-id>` branch, built on top
+  of each other. You raise one PR for it through `/ccs-core:ccs` (`bin/ccs-pr.mjs`). Features that are not clean stay on their
+  own local branches; there are no draft PRs or `needs-human` labels any more. `--no-pr` does nothing.
+- Constitution Article VII now says a run never pushes. Repos already set up keep their copy until amended.
+
+### Added
+- `- **Depends on:**` line in `spec.md`: the runner orders features by it and skips one whose dependency is missing.
+- `--new-batch` runner flag.
+
+### Removed
+- Commands `ccs-start-task`, `ccs-review-code`, `ccs-review-security`, `ccs-design-api`, `ccs-design-database`,
+  `ccs-estimate-effort`, `ccs-project-status`, `ccs-write-adr`; skills `devops`, `product-consult`, `proposal`.
+- The `.ccs/handoff` exception in the Stop hook (testplan and implement no longer run on their own).
+
+### Fixed
+- **Re-running a feature with no task left** could fail at the final gate because its log folder did not exist.
+- A re-run no longer pays for a second review of an unchanged feature.
+
 ## [0.1.2] - 2026-12-28
 
 ### Fixed

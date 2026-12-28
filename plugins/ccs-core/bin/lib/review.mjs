@@ -4,6 +4,7 @@ import { readFileSync, existsSync, readdirSync, mkdirSync, writeFileSync } from 
 import { join } from 'node:path';
 import { run } from './proc.mjs';
 import { git } from './git.mjs';
+import { parseTasks, waitingOnHuman } from './tasks.mjs';
 
 export function parseVerdict(text) {
   const m = [...String(text || '').matchAll(/^\s*Verdict:\s*(APPROVED|CHANGES-REQUIRED)\s*$/gim)].pop();
@@ -27,6 +28,9 @@ export async function buildReviewPrompt({ wt, feature, base }) {
   const stat = (await git(wt, ['diff', '--stat', `${base}...HEAD`])).stdout;
   const diff = cap((await git(wt, ['diff', '--no-color', `${base}...HEAD`, '--', '.', ':(exclude)specs/*/tasks/**', ':(exclude)package-lock.json', ':(exclude)pnpm-lock.yaml', ':(exclude)yarn.lock'])).stdout, 350000);
   const contracts = existsSync(join(fdir, 'contracts')) ? readdirSync(join(fdir, 'contracts')).map(f => `### contracts/${f}\n${cap(rd(join(fdir, 'contracts', f)), 40000)}`).join('\n\n') : '';
+  const { tasks } = parseTasks(rd(join(fdir, 'tasks.md')));
+  const human = waitingOnHuman(tasks);
+  const later = tasks.filter(t => human.has(t.id)).map(t => `- ${t.id} ${t.title}`).join('\n');
   return `Review the feature branch for \`${feature}\` against base \`${base}\`.
 
 Do NOT read anything under specs/*/tasks/ (the implementer's working notes). Judge only the spec, plan, contracts, constitution and the code.
@@ -40,6 +44,9 @@ ${cap(rd(join(fdir, 'spec.md')), 60000)}
 
 ## plan.md
 ${cap(rd(join(fdir, 'plan.md')), 40000)}
+
+## Left for a person (do not report this work as missing)
+${later || '(none)'}
 
 ## Contracts
 ${contracts || '(none)'}

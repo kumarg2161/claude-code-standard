@@ -1,8 +1,4 @@
----
-description: Investigate one task (or ad-hoc bug/enhancement) and produce a gated plan with numbered acceptance criteria.
----
-
-Plan the work described in: $ARGUMENTS
+Plan the work described in the user's request.
 
 You are in PLAN mode. Do not modify, create, or delete any source file in this command.
 The only file you write is the plan artifact described in step 5.
@@ -22,7 +18,7 @@ Pick exactly one WORK TYPE. It changes what counts as evidence and what counts a
 
 Decide the **task directory** (`<task-dir>`, repo-relative; it is committed with the PR, so specs travel with the code):
 
-- If `$ARGUMENTS` names a task from a feature's `tasks.md` (`001-signup T004`, or just `T004` when
+- If the request names a task from a feature's `tasks.md` (`001-signup T004`, or just `T004` when
   exactly one feature is APPROVED): `<task-dir>` is `specs/<feature>/tasks/<Txxx>/`. The task's
   acceptance criteria already exist in `tasks.md` — start from them, do not re-invent them.
 - Otherwise (ad-hoc bug fix, small enhancement, no feature spec): derive a slug
@@ -64,7 +60,7 @@ Everything else you would have asked becomes a line under `## Assumptions` in th
 Write to `<task-dir>/01-plan.md`, creating directories as needed. Then write `<task-dir>` (and nothing
 else) to `.ccs/active`.
 
-Run `"${CLAUDE_PLUGIN_ROOT}/scripts/ensure-ignored.sh"` once, from the repo root. It adds `.ccs/` and
+Run `"<plugin>/scripts/ensure-ignored.sh"` once, from the repo root. It adds `.ccs/` and
 `ccs-reports/` to `.git/info/exclude` if they are not already ignored — local to this clone, never
 committed, nothing for the user to configure. The plan itself lives under `specs/` and is **not**
 ignored: it is the spec for this change and belongs in the PR.
@@ -126,4 +122,4 @@ If a new file is genuinely required, justify it in one line.>
 Print the acceptance criteria table and the assumptions in chat, then stop and wait for approval.
 This is the only approval gate in the pipeline — everything after it runs unattended.
 
-Do not begin implementation. Do not run `/ccs-testplan` yourself. Wait.
+Do not begin implementation before the user approves. Wait.

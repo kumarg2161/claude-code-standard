@@ -2,9 +2,9 @@
 // Structural lint for a feature's spec.md + tasks.md. Deterministic: no model involved.
 //   node ccs-lint.mjs specs/001-signup [--components api,web,mobile,shared] [--json]
 // Exit 0 = no errors (warnings allowed), 1 = errors, 2 = usage / unreadable input.
-import { readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
-import { parseTasks, hasCycle } from './lib/tasks.mjs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { join, resolve, dirname, basename } from 'node:path';
+import { parseTasks, hasCycle, parseDepends, orderFeatures } from './lib/tasks.mjs';
 
 const args = process.argv.slice(2);
 const dir = args.find(a => !a.startsWith('--'));
@@ -23,10 +23,17 @@ const W = (id, msg) => warnings.push({ id, msg });
 
 // ---- spec
 const markers = spec.match(/\[NEEDS CLARIFICATION[^\]]*\]/g) || [];
-if (markers.length) E('spec', `${markers.length} unresolved [NEEDS CLARIFICATION] marker(s); run /ccs-core:ccs-clarify`);
+if (markers.length) E('spec', `${markers.length} unresolved [NEEDS CLARIFICATION] marker(s); resume with /ccs-core:ccs`);
 const frs = [...new Set(spec.match(/\bFR-\d{3}\b/g) || [])];
 if (!frs.length) E('spec', 'no FR-### requirements found');
 if (!/^- \*\*Status:\*\*/m.test(spec)) W('spec', 'spec.md has no "- **Status:**" line');
+
+// ---- feature dependencies
+const specsDir = dirname(resolve(dir)), self = basename(resolve(dir));
+const siblings = new Map(readdirSync(specsDir).filter(d => /^\d{3,}-/.test(d) && existsSync(join(specsDir, d, 'spec.md')))
+  .map(d => [d, parseDepends(readFileSync(join(specsDir, d, 'spec.md'), 'utf8'))]));
+for (const n of parseDepends(spec)) if (![...siblings.keys()].some(d => d !== self && d.startsWith(`${n}-`))) E('spec', `"Depends on" names unknown feature ${n}`);
+if (orderFeatures(siblings).cyclic.includes(self)) E('spec', '"Depends on" lines form a cycle');
 
 // ---- tasks
 const { tasks, problems } = parseTasks(tasksMd);

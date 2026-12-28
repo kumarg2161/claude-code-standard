@@ -1,7 +1,3 @@
----
-description: Clear the active work item so the verification gate stops firing.
----
-
 Abandon or park the active work item.
 
 1. Read `.ccs/active` for the task directory (`<task-dir>`).

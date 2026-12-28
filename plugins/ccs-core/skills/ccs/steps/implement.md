@@ -1,12 +1,6 @@
----
-description: Execute the approved plan, one acceptance criterion at a time.
----
-
 Implement the active work item.
 
 ## 1. Load
-
-Run `rm -f .ccs/handoff` first.
 
 Read `.ccs/active` for `<task-dir>`, then `01-plan.md` and `02-test-plan.md` from `<task-dir>`.
 Confirm the plan `Status:` is `APPROVED` and a test plan exists. If either is missing, stop.
@@ -52,10 +46,5 @@ Append an `## Implementation log` section to `01-plan.md`:
 
 Then set the plan `Status:` to `IMPLEMENTED`.
 
-Do not declare the work done. You are not the judge of your own change — `/ccs-review` and `/ccs-verify`
-decide that, in fresh context.
-
-If the user ran this command directly (not as a step of `/ccs-work`), write `<task-dir>` (and nothing
-else) to `.ccs/handoff`, so the Stop hook lets you hand back before verification. Inside `/ccs-work`, do not.
-
-Say what you changed and stop.
+Do not declare the work done. You are not the judge of your own change — the review and verify steps
+decide that, in fresh context. Say what you changed.

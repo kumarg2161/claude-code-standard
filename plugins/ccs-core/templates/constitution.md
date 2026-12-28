@@ -1,7 +1,7 @@
 # Project Constitution
 
-<!-- Written by /ccs-core:ccs-init. Articles I-VII are the core standard. Stack packs append
-     VIII+ between the PACK markers. Amend with /ccs-core:ccs-constitution (dated, with a reason);
+<!-- Written by /ccs-core:ccs on first use. Articles I-VII are the core standard. Stack packs append
+     VIII+ between the PACK markers. Amend by asking /ccs-core:ccs (dated, with a reason);
      never edit an article silently. Every plan is checked against this file. -->
 
 **Ratified:** {{DATE}} · **Last amended:** {{DATE}}
@@ -61,8 +61,8 @@
 - Unattended work runs only on tasks marked `autonomy: auto`. These are never auto: ambiguous
   requirements, design-heavy or visual work, auth/crypto/access-control changes, new architecture
   decisions, and migrations against anything but a local database.
-- Unattended work never pushes, opens PRs, deploys or publishes by itself; the runner does that,
-  after an independent review.
+- Unattended work never pushes, opens PRs, merges, deploys or publishes. Features that pass an independent
+  review collect on a local batch branch; a person raises the pull request.
 
 <!-- PACK:BEGIN -->
 <!-- Stack packs append pack-prefixed articles (B-1, W-1, M-1) here via their ccs-<pack>-init command. -->

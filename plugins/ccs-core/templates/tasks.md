@@ -53,4 +53,4 @@ Each task must leave the whole suite green and be independently committable.
 
 ## Not automatable (human)
 
-<!-- Every `autonomy: human` task and why. /ccs-core:ccs-analyze checks this list matches the tasks above. -->
+<!-- Every `autonomy: human` task and why. The analyze step checks this list matches the tasks above. -->

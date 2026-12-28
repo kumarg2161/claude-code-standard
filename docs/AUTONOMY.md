@@ -1,6 +1,7 @@
 # Autonomous runs: guardrails and what enforces them
 
-`ccs-run.mjs` works through approved specs unattended, then raises PRs. This page lists every
+`ccs-run.mjs` works through approved specs unattended and collects the finished features on a local batch branch. It
+pushes nothing; a person raises the PR. This page lists every
 guardrail, **what enforces it**, and **where it is tested**. "Enforced by the runner" means a script
 does it, so no model can talk its way past it. "Enforced by the harness" means Claude Code's
 permission system or a hook does it. "Instruction only" means the model is asked to behave and
@@ -10,26 +11,50 @@ nothing stops it. Those are marked, because they are the weak ones.
 
 ```
 approved spec (committed on base)
-  └─ worktree .ccs/worktrees/NNN-slug, branch ccs/NNN-slug       <- main checkout never touched
+  └─ batch branch ccs/batch-<run-id> (worktree .ccs/worktrees/batch), cut from base or continued
+  └─ for each APPROVED feature, dependencies first:
+       └─ worktree .ccs/worktrees/NNN-slug, branch ccs/NNN-slug, cut from the batch    <- main checkout never touched
        └─ for each runnable task (deps done, autonomy: auto):
-            fresh `claude -p /ccs-core:ccs-run-task`  (plan -> red-first tests -> implement
-                                                       -> change-reviewer -> change-verifier -> commit)
+            fresh `claude -p` with steps/run-task.md (plan -> red-first tests -> implement
+                                                      -> change-reviewer -> change-verifier -> commit)
             runner reads: 04-verification.md VERDICT, git log, exit code. Not the model's summary.
             FAIL -> reset tree, fresh session with the failure evidence, max 3 attempts
        └─ final gate: runner executes the repo's test/typecheck/lint commands itself
        └─ independent review: fresh session (or Codex) sees spec + plan + contracts + diff only
        └─ CHANGES-REQUIRED with CRITICAL/HIGH -> fresh fix session -> gate -> new review (max 2 rounds)
-       └─ push ccs/* branch, open PR (draft + `needs-human` if anything is unresolved)
+       └─ clean -> fast-forward the batch.  Not clean -> left out, branch kept, reason recorded
   └─ always: ccs-reports/<run-id>.html written from the ledger
+
+later, with you present: /ccs-core:ccs -> summary -> you confirm -> ccs-pr.mjs pushes the batch and opens one PR
 ```
+
+## Batch rules
+
+- **Joins the batch:** no failed, blocked or unfinished task, gate green, review APPROVED. Human tasks, and tasks that depend
+  on them, do not count against a feature. They are listed in the report and the PR, and the reviewer is told about them.
+- **Left out:** everything else, including a feature cut short by time or budget. The next run brings its branch up to date with
+  the batch and continues. If nothing changed since its review, it is not reviewed again.
+- **Dependencies:** `- **Depends on:** 001` in `spec.md`. The feature runs after 001 and is skipped unless 001 is in the batch or
+  already in base. A dependency counts when everything in it that does not need a person is done.
+- **Re-runs:** an unmerged batch is continued, after merging base into it. A conflict there stops the run; merge by hand or pass
+  `--new-batch`. "Merged" is decided by the task checkmarks on base, so squash merges are recognised.
+- **Small fixes are never run unattended.** The runner reads `specs/NNN-slug/` only, not `specs/adhoc/`.
+
+## The morning after
+
+1. Read `ccs-reports/latest.html`: what is in the batch, what was left out and why.
+2. Fix left-out work on its branch if you like; the next run reviews it again.
+3. Type `/ccs-core:ccs`, check the summary, confirm. One PR opens, or the open one is updated.
+4. Review and merge it (a merge commit keeps the next pull clean), then pull the base branch.
 
 ## Guardrails
 
 | Guardrail | Enforced by | Notes |
 |---|---|---|
-| Only `APPROVED` specs run, read from the **base branch** | Runner | `ccs-approve` is the one human gate; specs must be committed on base. Tested: unapproved spec skipped and reported. |
-| One worktree and branch per feature; the base branch never moves | Runner (`git worktree add -b ccs/...`) | Tested: `main` SHA unchanged, main checkout files untouched, `git status` clean. |
-| Only `ccs/*` branches are pushed; never the base; never force | Runner refuses (`branch.startsWith('ccs/')`), plus the Bash guard hook for the model | Tested incl. a mutation that pushes to `main`. |
+| Only `APPROVED` specs run, read from the **base branch** | Runner | The final approval in `/ccs-core:ccs` is what sets it; specs must be committed on base. Tested: unapproved spec skipped and reported. |
+| One worktree and branch per feature, plus one for the batch; the base branch never moves | Runner (`git worktree add -b ccs/...`) | Tested: `main` SHA unchanged, main checkout files untouched, `git status` clean. |
+| A run pushes nothing and never calls `gh` | Runner (it has no push or PR code), plus deny rules for the model | Tested: no `ccs/*` branch on origin and no `gh` call after a run. |
+| Only a `ccs/batch-*` branch can be pushed; never the base; never force; never merged | `ccs-pr.mjs`, run only after you confirm | Tested: another branch name is refused; a merged batch is not raised again. The confirmation in `/ccs` is **instruction only**. |
 | The model never pushes, never calls `gh`, never merges | Harness: `permissions.deny` in `templates/run-settings.json` (`git push*`, `gh *`, `git merge*`, `git branch*` ...) plus the hook | `--permission-prompts none` means anything not allowed is **denied**, never queued for a human. |
 | No installs, no `npx`/`dlx`, no `curl`/`wget`, no cloud/docker/eas | Harness deny list; the Bash guard also asks on `npx` | A new dependency is a human decision. The runner installs from the lockfile itself, once. |
 | Hooks stay on | Runner never passes `--bare` (bare skips hooks) | Tested: no call carries `--bare`. Plugin hooks: Bash guard, sensitive-file guard, secret scan on commit and on Stop, verification gate. |
@@ -45,7 +70,7 @@ approved spec (committed on base)
 | A report always exists | Runner `finally` + signal handlers + `exit` handler | Tested: SIGTERM mid-task still produces the report. SIGKILL of the runner itself cannot be caught; the ledger is append-only, so `ccs-status-report` can rebuild the report afterwards. |
 | The report cannot be written by the model | Report is rendered from the ledger by code; all values HTML-escaped; no scripts | Tested incl. script-injection text in task titles and errors. |
 | Reports and scratch never land in a PR | `.ccs/` and `ccs-reports/` go in `.git/info/exclude` (shared by worktrees) | Tested: `git status` clean in the main checkout after a run. |
-| Tasks that need judgment are never run | `autonomy: human` in `tasks.md`; `ccs-lint` rejects risky wording on an `auto` task unless a reason is written | Lint is keyword-based: it will miss a risky task that does not use the words. Review the `auto` list at `ccs-approve`. |
+| Tasks that need judgment are never run | `autonomy: human` in `tasks.md`; `ccs-lint` rejects risky wording on an `auto` task unless a reason is written | Lint is keyword-based: it will miss a risky task that does not use the words. Review the `auto` list at final approval. |
 
 ## Permission rules match simple commands
 
@@ -56,8 +81,7 @@ means it fails fast instead of waiting. If your repo needs a compound form, add 
 ## What a run will not do
 
 Deploy, publish, run migrations against anything but a local database, change CI workflows
-(`Edit(.github/workflows/**)` is denied), touch `.env` or keys, install packages, or open a PR for
-a branch that has no commits. Mobile simulators and device E2E (Maestro/Detox) are not available
+(`Edit(.github/workflows/**)` is denied), touch `.env` or keys, install packages, push, or open a PR. Mobile simulators and device E2E (Maestro/Detox) are not available
 unattended; those checks are `MANUAL` and show up under "Not proven" in the report.
 
 ## What it cannot guarantee

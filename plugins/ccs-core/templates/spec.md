@@ -2,7 +2,8 @@
 
 - **Feature:** {{NNN-slug}}
 - **Created:** {{DATE}}
-- **Status:** DRAFT <!-- DRAFT -> CLARIFIED -> PLANNED -> APPROVED. Only /ccs-core:ccs-approve sets APPROVED. -->
+- **Status:** DRAFT <!-- DRAFT -> CLARIFIED -> PLANNED -> APPROVED. Only the final approval in /ccs-core:ccs sets APPROVED. -->
+- **Depends on:** none <!-- or feature numbers, e.g. 001, 002: built after them, on top of their code -->
 - **Input:** {{USER DESCRIPTION, verbatim}}
 
 ## User Scenarios & Testing *(mandatory)*
@@ -55,4 +56,4 @@
 
 ## Clarifications
 
-<!-- /ccs-core:ccs-clarify appends: ### Session YYYY-MM-DD, then "- Q: ... -> A: ..." -->
+<!-- The clarify step appends: ### Session YYYY-MM-DD, then "- Q: ... -> A: ..." -->

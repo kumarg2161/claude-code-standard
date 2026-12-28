@@ -28,8 +28,8 @@ function sample(d) {
   l.add('task_skipped', { feature: '001-signup', task: 'T003', status: 'SKIPPED-HUMAN', reason: 'visual design' });
   l.add('task_skipped', { feature: '001-signup', task: 'T004', status: 'NOT-STARTED', reason: 'depends on T002, which is not done' });
   l.add('review', { feature: '001-signup', round: 1, reviewer: 'claude', verdict: 'CHANGES-REQUIRED', counts: { HIGH: 1 }, costUsd: 0.3, artifact: 'specs/001-signup/review/pr-review.md' });
-  l.add('pr', { feature: '001-signup', url: 'https://github.com/o/r/pull/7', draft: true, labels: ['needs-human'] });
-  l.add('feature_end', { feature: '001-signup', status: 'PARTIAL' });
+  l.add('batch', { branch: 'ccs/batch-r1' });
+  l.add('feature_end', { feature: '001-signup', status: 'LEFT-OUT', reason: `review asked for changes ${XSS}` });
   l.add('stop', { reason: 'complete' });
   l.add('run_end', { status: 'complete' });
   return l.path;
@@ -49,15 +49,9 @@ test('html escapes untrusted text and has no script', () => {
   const html = renderReport(readLedger(sample(d)));
   assert.ok(!html.includes('<script'), 'no <script> anywhere');
   assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
-  assert.ok(html.includes('https://github.com/o/r/pull/7'));
-  assert.ok(html.includes('needs-human'));
+  assert.ok(html.includes('ccs/batch-r1'));
+  assert.ok(html.includes('Why left out'));
   assert.ok(html.includes('SKIPPED') || html.includes('Human task'));
-});
-
-test('javascript: urls are not linked', () => {
-  const html = renderReport([{ ev: 'run_start', runId: 'x' }, { ev: 'feature_start', feature: 'f', tasks: [] },
-    { ev: 'pr', feature: 'f', url: 'javascript:alert(1)', draft: false }]);
-  assert.ok(!/href="javascript:/i.test(html));
 });
 
 test('truncated final line and unfinished run still render as INCOMPLETE', () => {

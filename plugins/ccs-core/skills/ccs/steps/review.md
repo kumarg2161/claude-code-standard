@@ -1,7 +1,3 @@
----
-description: Review the change against the plan in fresh context, via the change-reviewer subagent.
----
-
 Review the active work item.
 
 ## 1. Load the pointers only
@@ -34,7 +30,7 @@ Read `03-review.md` when the subagent finishes and report the verdict and any UN
 
 If the review finds unmet acceptance criteria or CRITICAL/HIGH findings:
 
-- Fix them, then re-run `/ccs-review` — a fresh reviewer instance each time
+- Fix them, then re-run this step — a fresh reviewer instance each time
 - Or, if you believe the reviewer is wrong, say why in chat with file:line evidence and let the user
   decide. Do not edit `03-review.md` to remove a finding you disagree with.
 

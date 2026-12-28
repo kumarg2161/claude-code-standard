@@ -1,17 +1,12 @@
----
-description: Turn a feature idea into specs/NNN-slug/spec.md (what and why, never how). Does not plan or code.
-argument-hint: <feature idea in plain language>
----
-
-Create a feature spec for: $ARGUMENTS
+Create a feature spec for the user's request.
 
 You are writing WHAT users need and WHY. Do not name frameworks, libraries, endpoints, tables or file paths.
 
-1. Read `.specify/memory/constitution.md` (stop and ask the user to run `/ccs-core:ccs-init` if it is missing).
-2. Run `"${CLAUDE_PLUGIN_ROOT}/scripts/next-feature.sh"` for `NNN`. Slug = 2-4 kebab-case words from the idea.
+1. Read `.specify/memory/constitution.md` (if it is missing, do `<plugin>/skills/ccs/steps/init.md` first).
+2. Run `"<plugin>/scripts/next-feature.sh"` for `NNN`. Slug = 2-4 kebab-case words from the idea.
    Create `specs/NNN-slug/` (no git branch: the autonomous runner makes one per feature).
 3. Search the repo for existing behaviour that overlaps. If this already exists, say so and stop.
-4. Write `specs/NNN-slug/spec.md` from `${CLAUDE_PLUGIN_ROOT}/templates/spec.md`:
+4. Write `specs/NNN-slug/spec.md` from `<plugin>/templates/spec.md`:
    - User stories prioritised P1..Pn, each **independently testable** (P1 alone must deliver value),
      each with Given/When/Then scenarios and an "Independent test".
    - Functional requirements `FR-###` that are testable and unambiguous; entities without storage detail.
@@ -22,5 +17,5 @@ You are writing WHAT users need and WHY. Do not name frameworks, libraries, endp
    and no reasonable default exists. At most 5 markers; prefer fewer.
 6. Self-check: no implementation detail leaked; every FR is testable; every story has an independent test;
    at least one edge case and one negative-space line. Fix what fails.
-7. Status stays `DRAFT`. Print the story titles, the FR count, the markers, and the next command
-   (`/ccs-core:ccs-clarify` if markers exist, else `/ccs-core:ccs-plan`). Do not plan. Do not write code.
+7. Set `Depends on:` to the numbers of unmerged features in `specs/` whose code this one needs, else `none`.
+8. Status stays `DRAFT`. Print the story titles, the FR count and the markers. Do not write code.

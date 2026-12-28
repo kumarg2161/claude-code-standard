@@ -23,7 +23,7 @@ No hooks, no workflow commands, no runner changes. If you feel you need one, the
 
 | File | What the pack's `init` command adds | Read by |
 |---|---|---|
-| `.specify/memory/constitution.md` | Pack-prefixed articles (`B-1` backend, `W-1` web, `M-1` mobile; pick a unique letter) between the `<!-- PACK:BEGIN -->` / `<!-- PACK:END -->` markers (e.g. "all request bodies validated with zod at the boundary") | `ccs-plan` (constitution check), `pr-reviewer`, every task session |
+| `.specify/memory/constitution.md` | Pack-prefixed articles (`B-1` backend, `W-1` web, `M-1` mobile; pick a unique letter) between the `<!-- PACK:BEGIN -->` / `<!-- PACK:END -->` markers (e.g. "all request bodies validated with zod at the boundary") | the plan step (constitution check), `pr-reviewer`, every task session |
 | `.claude/verify.json` | Component rows: dir, stack, `test`, `lint`, `typecheck` commands. Skipped when `detect-verify.sh` already finds them | `detect-verify.sh` -> test plans, verifier, runner gate |
 | `.claude/ccs-run.json` | Extra `allow`/`deny` permission rules for unattended runs (e.g. `Bash(pnpm --filter api test*)`) | `ccs-run.mjs` merges them into the run settings |
 

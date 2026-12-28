@@ -1,9 +1,4 @@
----
-description: Amend the project constitution with a dated, reasoned entry. Never edits an article silently.
-argument-hint: <the change and why>
----
-
-Amend `.specify/memory/constitution.md` for: $ARGUMENTS
+Amend `.specify/memory/constitution.md` for the change the user asked for.
 
 1. Read the whole constitution. Identify which article the change touches (or whether it needs a new one).
 2. **Article II (Security) and Article III (Test-first) may be strengthened freely but never weakened**

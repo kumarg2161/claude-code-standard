@@ -108,3 +108,14 @@ test('multi-line and inline comments are skipped', () => {
   const md = '<!--\n- [ ] T009 x\n      deps: none  autonomy: auto\n-->\n- [ ] T001 [setup] y <!-- note -->\n      AC: AC-1.1 ok | check: true\n      deps: none  autonomy: auto\n';
   assert.deepEqual(parseTasks(md).tasks.map(t => t.id), ['T001']);
 });
+
+test('feature dependencies are parsed and ordered; cycles are reported', async () => {
+  const { parseDepends, orderFeatures, waitingOnHuman } = await import('../plugins/ccs-core/bin/lib/tasks.mjs');
+  assert.deepEqual(parseDepends('- **Depends on:** 001, 002-oauth-200 <!-- note 999 -->'), ['001', '002']);
+  assert.deepEqual(parseDepends('- **Depends on:** none <!-- or e.g. 001 -->'), []);
+  const r = orderFeatures(new Map([['001-a', ['003']], ['002-b', []], ['003-c', []], ['004-d', ['005']], ['005-e', ['004']]]));
+  assert.deepEqual(r.order, ['003-c', '001-a', '002-b']);
+  assert.deepEqual(r.cyclic.sort(), ['004-d', '005-e']);
+  const t = (id, autonomy, deps = []) => ({ id, autonomy, deps, done: false });
+  assert.deepEqual([...waitingOnHuman([t('T001', 'human'), t('T002', 'auto', ['T001']), t('T003', 'auto', ['T002']), t('T004', 'auto')])], ['T001', 'T002', 'T003']);
+});

@@ -2,13 +2,13 @@
 const TASK_FINAL = new Set(['DONE', 'FAILED', 'BLOCKED']);
 
 export function summarize(events, { now = new Date() } = {}) {
-  const run = { runId: null, start: null, end: null, until: null, budgetUsd: null, base: null, claudeVersion: null,
-    dryRun: false, noPr: false, stopReason: null, status: 'INCOMPLETE', spentUsd: 0, reviewer: null };
+  const run = { runId: null, start: null, end: null, until: null, budgetUsd: null, base: null, batch: null, claudeVersion: null,
+    dryRun: false, stopReason: null, status: 'INCOMPLETE', spentUsd: 0, reviewer: null };
   const features = new Map();
   const errors = [];
   const F = id => {
     if (!features.has(id)) features.set(id, { feature: id, branch: null, status: 'NOT-STARTED', tasks: new Map(),
-      reviews: [], pr: null, gate: null, error: null, skippedReason: null });
+      reviews: [], gate: null, reason: null, error: null, skippedReason: null });
     return features.get(id);
   };
   const T = (f, id) => {
@@ -20,7 +20,8 @@ export function summarize(events, { now = new Date() } = {}) {
   for (const e of events) {
     switch (e.ev) {
       case 'run_start': Object.assign(run, { runId: e.runId, start: e.t, until: e.until ?? null, budgetUsd: e.budgetUsd ?? null,
-        base: e.base ?? null, claudeVersion: e.claudeVersion ?? null, dryRun: !!e.dryRun, noPr: !!e.noPr }); break;
+        base: e.base ?? null, claudeVersion: e.claudeVersion ?? null, dryRun: !!e.dryRun }); break;
+      case 'batch': run.batch = e.branch; break;
       case 'feature_skipped': { const f = F(e.feature); f.status = 'SKIPPED'; f.skippedReason = e.reason; break; }
       case 'feature_start': { const f = F(e.feature); f.status = 'RUNNING'; f.branch = e.branch ?? null;
         for (const t of e.tasks || []) { const r = T(f, t.id); Object.assign(r, { title: t.title, story: t.story, component: t.component });
@@ -38,8 +39,7 @@ export function summarize(events, { now = new Date() } = {}) {
         run.spentUsd += e.costUsd ?? 0; run.reviewer = e.reviewer; break; }
       case 'fix': { run.spentUsd += e.costUsd ?? 0; break; }
       case 'gate': { F(e.feature).gate = { ok: e.ok, rows: e.rows || [] }; break; }
-      case 'pr': { F(e.feature).pr = { url: e.url ?? null, draft: !!e.draft, labels: e.labels || [], skipped: e.skipped ?? null, error: e.error ?? null }; break; }
-      case 'feature_end': { const f = F(e.feature); f.status = e.status; if (e.error) f.error = e.error; break; }
+      case 'feature_end': { const f = F(e.feature); f.status = e.status; f.reason = e.reason ?? null; if (e.error) f.error = e.error; break; }
       case 'error': errors.push({ t: e.t, where: e.where, message: e.message, feature: e.feature, task: e.task }); break;
       case 'stop': run.stopReason = e.reason; break;
       case 'run_end': run.end = e.t; run.status = e.status; break;
@@ -59,9 +59,10 @@ export function summarize(events, { now = new Date() } = {}) {
 
 export function nextActions(s) {
   const out = [];
+  const ready = s.features.filter(f => f.status === 'IN-BATCH').map(f => f.feature);
+  if (ready.length) out.push(`Raise one PR for ${ready.join(', ')} (batch ${s.run.batch}): type /ccs-core:ccs in Claude Code.`);
   for (const f of s.features) {
-    if (f.pr?.url) out.push(`Review ${f.pr.draft ? 'DRAFT ' : ''}PR for ${f.feature}: ${f.pr.url}`);
-    if (f.pr?.error) out.push(`${f.feature}: PR could not be created (${f.pr.error}). The branch ${f.branch || ''} is committed locally.`);
+    if (f.status === 'LEFT-OUT') out.push(`${f.feature} was left out of the batch: ${f.reason}. Its branch ${f.branch || ''} is kept.`);
     if (f.skippedReason) out.push(`${f.feature}: skipped. ${f.skippedReason}`);
     for (const t of f.tasks) {
       if (t.status === 'FAILED') out.push(`${f.feature}/${t.id} FAILED after ${t.attempts.length} attempt(s). Read the logs, fix the cause (often the AC or the spec), re-run.`);

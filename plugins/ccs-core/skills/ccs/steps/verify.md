@@ -1,7 +1,3 @@
----
-description: Run the checks and emit a machine-readable go/no-go verdict.
----
-
 Verify the active work item.
 
 ## 1. Load the pointer only
@@ -34,5 +30,5 @@ Read `04-verification.md` and report the verdict line and the per-AC table in ch
 
 A `BLOCKED` is not a `PASS`. A suite that exits 0 having executed zero assertions is `BLOCKED`.
 
-If the verdict is not PASS, fix and re-run `/ccs-verify`. Do not edit the artifact to change the verdict,
+If the verdict is not PASS, fix and re-run this step. Do not edit the artifact to change the verdict,
 and do not report the work complete on the strength of a partial run.

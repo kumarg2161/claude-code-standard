@@ -106,3 +106,41 @@ export function hasCycle(tasks) {
   for (const id of g.keys()) { const c = visit(id, []); if (c) return c; }
   return null;
 }
+
+// Open tasks that only a person can unblock: human tasks and everything that depends on one.
+export function waitingOnHuman(tasks) {
+  const ids = new Set(tasks.filter(t => !t.done && t.autonomy === 'human').map(t => t.id));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const t of tasks) if (!t.done && !ids.has(t.id) && t.deps.some(d => ids.has(d))) { ids.add(t.id); grew = true; }
+  }
+  return ids;
+}
+
+// A dependency counts as delivered when something is ticked and everything still open waits on a person.
+export function isDelivered(tasks) {
+  const human = waitingOnHuman(tasks);
+  return tasks.some(t => t.done) && tasks.every(t => t.done || human.has(t.id));
+}
+
+// "- **Depends on:** 001, 002-slug" in spec.md -> ['001', '002']
+export function parseDepends(spec) {
+  const line = (String(spec || '').match(/^- \*\*Depends on:\*\*(.*)$/m) || [])[1] || '';
+  return line.replace(/<!--.*?(-->|$)/g, '').split(/[,\s]+/).map(x => (x.match(/^(\d{3,})/) || [])[1]).filter(Boolean);
+}
+
+// Dependencies first, otherwise by number. `deps` maps feature dir -> numbers it depends on. Cycles come back separately.
+export function orderFeatures(deps) {
+  const names = [...deps.keys()].sort();
+  const byNum = n => names.find(f => f.startsWith(`${n}-`));
+  const order = [], cyclic = new Set(), seen = new Map();
+  const visit = (f, path) => {
+    if (seen.get(f) === 2) return;
+    if (seen.get(f) === 1) { for (const x of path.slice(path.indexOf(f))) cyclic.add(x); return; }
+    seen.set(f, 1);
+    for (const n of deps.get(f)) { const d = byNum(n); if (d) visit(d, [...path, f]); }
+    seen.set(f, 2); order.push(f);
+  };
+  for (const f of names) visit(f, []);
+  return { order: order.filter(f => !cyclic.has(f)), cyclic: [...cyclic] };
+}

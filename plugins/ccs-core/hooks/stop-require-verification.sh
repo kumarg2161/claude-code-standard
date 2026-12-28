@@ -15,13 +15,8 @@
 #   2  blocks the stop and hands the reason back to Claude to act on
 #
 # Escape hatches (both are deliberate, both leave a trace):
-#   - /ccs-work-abandon    removes the active marker
+#   - asking /ccs-core:ccs to abandon the item removes the active marker
 #   - touch <task-dir>/.abandoned
-#
-# Handoff: /ccs-testplan and /ccs-implement, run on their own, end before verification
-# by design. They write the task directory to .ccs/handoff, which allows the stop until
-# a newer 04-verification.md exists. Both remove the marker when they start, so inside
-# /ccs-work (which never writes it) the gate still applies.
 
 set -uo pipefail
 
@@ -84,16 +79,9 @@ if [ -f "$PLAN" ] && grep -qE '^- \*\*Status:\*\* *AWAITING-APPROVAL' "$PLAN" 2>
   exit 0
 fi
 
-# A standalone testplan/implement handed back to the user. A verdict newer than the
-# handoff supersedes it.
-HANDOFF="$ROOT/.ccs/handoff"
-if [ -f "$HANDOFF" ] && [ "$(tr -d '[:space:]' < "$HANDOFF")" = "$SLUG" ] && ! [ "$VERIFY" -nt "$HANDOFF" ]; then
-  exit 0
-fi
-
 if [ ! -f "$VERIFY" ]; then
   block "Work item '${SLUG}' is active but has no 04-verification.md.
-Run /ccs-verify before finishing, or /ccs-work-abandon if this item is no longer being worked on."
+Run the verify step before finishing (/ccs-core:ccs resumes it), or abandon the item if it is no longer being worked on."
 fi
 
 VERDICT=$(grep -m1 -oE '^VERDICT: *(PASS|FAIL|BLOCKED)' "$VERIFY" 2>/dev/null | awk '{print $2}')
@@ -106,10 +94,10 @@ case "$VERDICT" in
     UNMET=$(grep -E '\| *(FAIL|BLOCKED|UNPROVEN) *\|' "$VERIFY" 2>/dev/null | head -5)
     block "Work item '${SLUG}' verification returned ${VERDICT}, not PASS.
 ${UNMET}
-Fix the failing checks and re-run /ccs-verify. Do not edit 04-verification.md to change the verdict."
+Fix the failing checks and re-run the verify step. Do not edit 04-verification.md to change the verdict."
     ;;
   *)
     block "Work item '${SLUG}' has a 04-verification.md with no readable VERDICT line.
-Line 2 must be exactly 'VERDICT: PASS', 'VERDICT: FAIL', or 'VERDICT: BLOCKED'. Re-run /ccs-verify."
+Line 2 must be exactly 'VERDICT: PASS', 'VERDICT: FAIL', or 'VERDICT: BLOCKED'. Re-run the verify step."
     ;;
 esac

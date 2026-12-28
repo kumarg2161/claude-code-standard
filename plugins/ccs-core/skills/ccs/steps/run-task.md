@@ -1,8 +1,3 @@
----
-description: HEADLESS ONLY. Execute one approved task end to end (plan, red-first tests, implement, review, verify, commit). Never asks a question.
-argument-hint: <feature> <Txxx> [retry=<path to notes from the previous failed attempt>]
----
-
 Execute task: $ARGUMENTS   (format: `<feature-dir-name> <Txxx> [retry=<path>]`)
 
 You are running unattended. **You cannot ask questions and nobody will answer one.** If you need a human
@@ -22,15 +17,15 @@ Task directory `<task-dir>` = `specs/<feature>/tasks/<Txxx>/`. Create it and wri
 
 ## 1. Plan (auto-approved: the spec is the approval)
 
-Write `<task-dir>/01-plan.md` in the format of `/ccs-core:ccs-task-plan` with `Status: APPROVED`, copying the task's
+Write `<task-dir>/01-plan.md` in the format of `<plugin>/skills/ccs/steps/task-plan.md` with `Status: APPROVED`, copying the task's
 ACs **verbatim with their ids**. Include `## Files to modify` (explicit paths, from the task and plan.md; the only
 files you may edit), `## Blast radius`, `## Out of scope` and `## Assumptions`. Search the repo first; do not duplicate
 what exists. If an AC is unachievable as written, or needs a product/design/security decision, go to **BLOCKED**.
 
 ## 2. Test plan, red-first
 
-Run `"${CLAUDE_PLUGIN_ROOT}/scripts/detect-verify.sh"` for the real commands. Write `<task-dir>/02-test-plan.md`
-(format of `/ccs-core:ccs-testplan`): one or more checks per AC in the project's existing test framework and directory.
+Run `"<plugin>/scripts/detect-verify.sh"` for the real commands. Write `<task-dir>/02-test-plan.md`
+(format of `<plugin>/skills/ccs/steps/testplan.md`): one or more checks per AC in the project's existing test framework and directory.
 Write the failing tests FIRST, run them, and confirm they fail **for the stated reason** (not a setup error); paste
 the real output under `## Red-first evidence`. If a check passes before any change, the plan's premise is wrong: BLOCKED.
 Include the negative AC's check. Anything you cannot automate is `MANUAL` and listed under `## Not covered`.
@@ -43,12 +38,12 @@ check. Do not add dependencies (that is a human decision). Do not run builds/mig
 
 ## 4. Independent review (fresh context)
 
-Launch the `change-reviewer` subagent exactly as `/ccs-core:ccs-review` specifies, with `<task-dir>`, adding no rationale.
+Launch the `change-reviewer` subagent exactly as `<plugin>/skills/ccs/steps/review.md` specifies, with `<task-dir>`, adding no rationale.
 Fix every UNMET AC and CRITICAL/HIGH finding, then launch a **new** reviewer instance. Maximum 2 fix rounds.
 
 ## 5. Verify (fresh context)
 
-Launch the `change-verifier` subagent exactly as `/ccs-core:ccs-verify` specifies. On FAIL fix and re-run (max 2 rounds).
+Launch the `change-verifier` subagent exactly as `<plugin>/skills/ccs/steps/verify.md` specifies. On FAIL fix and re-run (max 2 rounds).
 Never edit `03-review.md` or `04-verification.md`. Never modify a test to make it pass.
 
 ## 6. Finish

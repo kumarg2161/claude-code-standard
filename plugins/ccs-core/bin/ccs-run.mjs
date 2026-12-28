@@ -1,17 +1,18 @@
 #!/usr/bin/env node
 // Autonomous, time-boxed delivery cycle.
-//   node ccs-run.mjs --until 07:00 --budget-usd 40 [--features 001,002] [--base main] [--dry-run] [--no-pr]
-// For every APPROVED feature: worktree + branch -> one FRESH headless session per task (retries capped)
-// -> deterministic gate -> independent review (fresh session / codex) -> fix loop -> push + PR.
-// The model never pushes and never reports its own status: this script reads files, exit codes and git.
+//   node ccs-run.mjs --until 07:00 --budget-usd 40 [--features 001,002] [--base main] [--dry-run] [--new-batch]
+// For every APPROVED feature: worktree + branch cut from the batch -> one FRESH headless session per task (retries capped)
+// -> deterministic gate -> independent review (fresh session / codex) -> fix loop -> added to the batch branch if clean.
+// Nothing is pushed: a person raises one PR for the batch (ccs-pr.mjs). Status comes from files, exit codes and git.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readdirSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Ledger } from './lib/ledger.mjs';
-import { parseTasks, nextRunnable, classifyBlocked } from './lib/tasks.mjs';
+import { parseTasks, nextRunnable, classifyBlocked, waitingOnHuman, isDelivered, parseDepends, orderFeatures } from './lib/tasks.mjs';
+import { readState, writeState, featureDirs, tasksAt, doneIds, pendingFeatures } from './lib/batch.mjs';
 import { run, killAll, tail } from './lib/proc.mjs';
 import * as G from './lib/git.mjs';
-import { reviewOnce } from './lib/review.mjs';
+import { reviewOnce, parseVerdict } from './lib/review.mjs';
 import { writeReport } from './ccs-report.mjs';
 import { readLedger } from './lib/ledger.mjs';
 
@@ -21,7 +22,7 @@ const PLUGIN = resolve(HERE, '..');
 // ------------------------------------------------------------------ args
 function parseArgs(argv) {
   const c = { until: null, budget: 20, taskBudget: 5, reviewBudget: 3, taskTimeoutMin: 45, maxAttempts: 3, reviewRounds: 2, features: null,
-    base: null, dryRun: false, noPr: false, claudeBin: 'claude', codexBin: 'codex', reviewer: 'auto', model: null, reviewModel: null,
+    base: null, dryRun: false, newBatch: false, claudeBin: 'claude', codexBin: 'codex', reviewer: 'auto', model: null, reviewModel: null,
     repo: process.cwd(), install: true, pluginDirs: [], autoPluginDirs: true, runId: null, userSettings: false };
   const need = (i, n) => { if (i + 1 >= argv.length) { console.error(`${n} needs a value`); process.exit(2); } return argv[i + 1]; };
   for (let i = 0; i < argv.length; i++) {
@@ -48,7 +49,8 @@ function parseArgs(argv) {
       case '--user-settings': c.userSettings = true; break;
       case '--no-install': c.install = false; break;
       case '--dry-run': c.dryRun = true; break;
-      case '--no-pr': c.noPr = true; break;
+      case '--new-batch': c.newBatch = true; break;
+      case '--no-pr': console.log('--no-pr does nothing now: a run never pushes or opens a PR.'); break;
       case '-h': case '--help': console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 6).join('\n').replace(/^\/\/ ?/gm, '')); process.exit(0);
       default: console.error(`unknown argument: ${a}`); process.exit(2);
     }
@@ -107,7 +109,7 @@ async function main() {
 
   const base = cfg.base || await G.defaultBase(repo);
   L.add('run_start', { runId, until: until ? new Date(until).toISOString() : null, budgetUsd: cfg.budget, base, claudeVersion: ver.stdout.trim(),
-    dryRun: cfg.dryRun, noPr: cfg.noPr || cfg.dryRun, reviewerPref: cfg.reviewer, codexAvailable: cfg.codexAvailable });
+    dryRun: cfg.dryRun, reviewerPref: cfg.reviewer, codexAvailable: cfg.codexAvailable });
 
   const shouldStop = () => {
     if (st.aborted) return `signal:${st.aborted}`;
@@ -121,25 +123,37 @@ async function main() {
   try {
     if (!base || !(await G.branchExists(repo, base))) throw new Error(`base branch not found (${base}); pass --base`);
     // ---- which features are APPROVED on the base branch (specs must be committed there)
-    const dirs = (await G.listDirs(repo, base, 'specs')).filter(d => /^\d{3,}-/.test(d)).sort();
-    const features = [];
-    for (const d of dirs) {
+    const deps = new Map();
+    for (const d of await featureDirs(repo, base)) {
       if (cfg.features && !cfg.features.some(f => d === f || d.startsWith(`${f}-`))) continue;
       const spec = await G.showFile(repo, base, `specs/${d}/spec.md`);
       const status = spec && (spec.match(/^- \*\*Status:\*\*\s*([A-Z-]+)/m) || [])[1];
-      if (status === 'APPROVED') features.push(d);
-      else L.add('feature_skipped', { feature: d, reason: `spec Status is ${status || 'unknown'} on ${base}, not APPROVED (run /ccs-core:ccs-approve and commit)` });
+      if (status === 'APPROVED') deps.set(d, parseDepends(spec));
+      else L.add('feature_skipped', { feature: d, reason: `spec Status is ${status || 'unknown'} on ${base}, not APPROVED (finish it with /ccs-core:ccs and commit)` });
     }
-    if (!features.length) { st.stop = 'nothing-to-do'; console.log('No APPROVED features on', base); }
+    const { order, cyclic } = orderFeatures(deps);
+    for (const f of cyclic) L.add('feature_skipped', { feature: f, reason: 'its "Depends on" line is part of a cycle' });
+    if (!order.length) { st.stop = 'nothing-to-do'; console.log('No APPROVED features to run on', base); }
 
+    const batch = order.length ? await prepareBatch({ cfg, repo, base, L }) : null;
     const pluginDirs = [PLUGIN, ...cfg.pluginDirs];
     if (cfg.autoPluginDirs) for (const d of existsSync(join(PLUGIN, '..')) ? readdirSync(join(PLUGIN, '..')) : [])
       if (d.startsWith('ccs-') && resolve(PLUGIN, '..', d) !== PLUGIN && existsSync(join(PLUGIN, '..', d, '.claude-plugin/plugin.json'))) pluginDirs.push(resolve(PLUGIN, '..', d));
     const settingsFile = writeRunSettings(repo, runDir);
 
-    for (const feature of features) {
+    const planned = [];
+    for (const feature of order) {
       if (shouldStop()) break;
-      await runFeature({ cfg, repo, base, feature, L, st, runDir, shouldStop, pluginDirs, settingsFile });
+      const missing = await missingDeps(repo, batch.ref, deps.get(feature), cfg.dryRun ? planned : []);
+      if (missing.length) {
+        const reason = `depends on ${missing.join(', ')}, which is not in the batch or ${base}`;
+        L.add('feature_skipped', { feature, reason });
+        if (!cfg.dryRun) recordOutcome(repo, batch, feature, reason);
+        continue;
+      }
+      planned.push(feature);
+      // `base` for a feature is the batch: its worktree, task list and review diff all start there.
+      await runFeature({ cfg, repo, base: batch.ref, mainBase: base, batch, feature, L, st, runDir, shouldStop, pluginDirs, settingsFile });
     }
   } catch (e) {
     st.status = 'failed';
@@ -153,6 +167,54 @@ async function main() {
   process.exit(st.status === 'failed' ? 1 : st.aborted ? 130 : 0);
 }
 
+// ------------------------------------------------------------------ batch
+async function missingDeps(repo, ref, numbers, planned) {
+  const dirs = await featureDirs(repo, ref);
+  const missing = [];
+  for (const n of numbers) {
+    const dir = dirs.find(d => d.startsWith(`${n}-`));
+    if (planned.some(f => f.startsWith(`${n}-`))) continue;
+    if (!dir || !isDelivered(await tasksAt(repo, ref, dir))) missing.push(dir || n);
+  }
+  return missing;
+}
+
+// Continue the current batch until the base branch has its work, else start one from base.
+async function prepareBatch({ cfg, repo, base, L }) {
+  const state = readState(repo);
+  let cont = !cfg.newBatch && state?.base === base && await G.branchExists(repo, state.branch);
+  if (cont && (await pendingFeatures(repo, base, state.branch)).length === 0) // merged (or empty): reuse only if base contains it
+    cont = (await G.git(repo, ['merge-base', '--is-ancestor', state.branch, base])).code === 0;
+  const branch = cont ? state.branch : `ccs/batch-${cfg.runId}`;
+  if (cfg.dryRun) return { branch, ref: cont ? branch : base };
+
+  const wt = join(repo, '.ccs', 'worktrees', 'batch');
+  if (existsSync(wt) && await G.gitOut(wt, ['branch', '--show-current']) !== branch) {
+    if ((await G.dirtyFiles(wt)).length) throw new Error(`${wt} has uncommitted changes; commit or remove them first`);
+    const r = await G.git(repo, ['worktree', 'remove', '--force', wt]); if (r.code !== 0) throw new Error(`worktree remove failed: ${r.stderr.trim()}`);
+  }
+  if (!existsSync(wt)) {
+    const r = await G.git(repo, cont ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, base]);
+    if (r.code !== 0) throw new Error(`worktree add failed: ${r.stderr.trim()}`);
+  }
+  if (cont) { // newly approved specs are committed on base
+    const r = await G.git(wt, ['merge', '--no-edit', '-q', base]);
+    if (r.code !== 0) {
+      await G.git(wt, ['merge', '--abort']);
+      throw new Error(`${base} conflicts with the batch branch ${branch}. Merge it by hand in ${wt}, or start over with --new-batch.`);
+    }
+  }
+  const batch = { branch, ref: branch, wt, state: { branch, base, leftOut: cont ? state.leftOut || {} : {} } };
+  writeState(repo, batch.state);
+  L.add('batch', { branch, continued: !!cont });
+  return batch;
+}
+
+function recordOutcome(repo, batch, feature, reason) {
+  if (reason) batch.state.leftOut[feature] = reason; else delete batch.state.leftOut[feature];
+  writeState(repo, batch.state);
+}
+
 // ------------------------------------------------------------------ settings
 function writeRunSettings(repo, runDir) {
   const base = JSON.parse(readFileSync(join(PLUGIN, 'templates/run-settings.json'), 'utf8'));
@@ -161,6 +223,13 @@ function writeRunSettings(repo, runDir) {
     try { const o = JSON.parse(readFileSync(over, 'utf8')); base.permissions.allow.push(...(o.allow || [])); base.permissions.deny.push(...(o.deny || [])); } catch { /* ignore bad file */ }
   }
   const f = join(runDir, 'settings.json'); writeFileSync(f, JSON.stringify(base, null, 2)); return f;
+}
+
+// Headless steps are prompt files, not slash commands: send the text itself. The first line names the step for logs and tests.
+function stepPrompt(step, args) {
+  const body = readFileSync(join(PLUGIN, 'skills/ccs/steps', `${step}.md`), 'utf8')
+    .replaceAll('$ARGUMENTS', () => args).replaceAll('<plugin>', () => PLUGIN);
+  return `CCS-${step.toUpperCase()} ${args}\n\nIn any step file you read, <plugin> means ${PLUGIN}\n\n${body}`;
 }
 
 function claudeArgs({ cfg, prompt, settingsFile, pluginDirs, budget }) {
@@ -181,13 +250,13 @@ const rd = p => (existsSync(p) ? readFileSync(p, 'utf8') : '');
 
 // ------------------------------------------------------------------ feature
 async function runFeature(ctx) {
-  const { cfg, repo, base, feature, L, st, runDir, shouldStop } = ctx;
+  const { cfg, repo, base, mainBase, batch, feature, L, st, runDir, shouldStop } = ctx;
   const branch = `ccs/${feature}`;
   const wt = join(repo, '.ccs', 'worktrees', feature);
   const tasksRel = `specs/${feature}/tasks.md`;
   try {
     // initial snapshot from base so the report has denominators even for a dry run
-    const snapMd = await G.showFile(repo, base, tasksRel);
+    const snapMd = await G.showFile(repo, base, tasksRel) || await G.showFile(repo, mainBase, tasksRel);
     if (!snapMd) { L.add('feature_skipped', { feature, reason: `${tasksRel} missing on ${base}` }); return; }
     const snap = parseTasks(snapMd).tasks;
     L.add('feature_start', { feature, branch, worktree: wt, tasks: snap.map(t => ({ id: t.id, title: t.title, story: t.story, component: t.component, done: t.done })) });
@@ -195,17 +264,41 @@ async function runFeature(ctx) {
     if (cfg.dryRun) {
       for (const b of classifyBlocked(snap)) L.add('task_skipped', { feature, task: b.id, status: b.status, reason: b.reason });
       for (const t of snap.filter(t => !t.done && t.autonomy === 'auto')) L.add('task_skipped', { feature, task: t.id, status: 'NOT-STARTED', reason: 'dry run: would run' });
-      L.add('pr', { feature, skipped: 'dry run' }); L.add('feature_end', { feature, status: 'DRY-RUN' }); return;
+      L.add('feature_end', { feature, status: 'DRY-RUN' }); return;
     }
 
-    // ---- isolation: one worktree + branch per feature, cut from base. Main checkout is never touched.
+    const exists = await G.branchExists(repo, branch);
+    const inBatch = new Set(doneIds(snap));
+    const onBranch = exists ? doneIds(await tasksAt(repo, branch, feature)) : [];
+    const contained = !exists || (await G.git(repo, ['merge-base', '--is-ancestor', branch, base])).code === 0;
+    const delivered = onBranch.length > 0 && onBranch.every(id => inBatch.has(id));
+    if (isDelivered(snap) && (contained || delivered)) {
+      const inBase = new Set(doneIds(await tasksAt(repo, mainBase, feature)));
+      recordOutcome(repo, batch, feature, null);
+      L.add('feature_end', { feature, status: [...inBatch].every(id => inBase.has(id)) ? 'MERGED' : 'IN-BATCH' }); return;
+    }
+
+    // ---- isolation: one worktree + branch per feature, cut from the batch. Main checkout is never touched.
     if (!existsSync(wt)) {
-      const args = (await G.branchExists(repo, branch)) ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, base];
+      const args = exists ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, base];
       const r = await G.git(repo, args); if (r.code !== 0) throw new Error(`worktree add failed: ${r.stderr.trim()}`);
+    }
+    if (exists && delivered && !contained) { // its work arrived another way (squash merge): recut, keeping the old tip
+      await G.git(repo, ['update-ref', `refs/ccs-backup/${feature}-${cfg.runId}`, branch]);
+      await G.resetHard(wt, base);
+    } else if (exists) { // a feature left out earlier: bring it up to date with what has landed since
+      const r = await G.git(wt, ['merge', '--no-edit', '-q', base]);
+      if (r.code !== 0) {
+        await G.git(wt, ['merge', '--abort']);
+        const reason = `conflicts with the batch; merge ${base} into ${branch} by hand in ${wt}`;
+        recordOutcome(repo, batch, feature, reason);
+        L.add('feature_end', { feature, status: 'LEFT-OUT', reason }); return;
+      }
     }
     if (cfg.install && !(await installDeps(wt, runDir, feature))) throw new Error('dependency install failed (see logs); fix the lockfile or pass --no-install');
 
     const failedOrBlocked = new Set();
+    let ranTasks = false;
     for (;;) {
       if (shouldStop()) break;
       const { tasks } = parseTasks(rd(join(wt, tasksRel)));
@@ -213,6 +306,7 @@ async function runFeature(ctx) {
       if (!next) break;
       const res = await runTask({ ...ctx, wt, branch, task: next });
       if (res.status === 'NOT-RUN') break; // stop condition hit before any attempt: leave it NOT-STARTED
+      ranTasks = true;
       if (res.status === 'DONE') { st.consecutiveFails = 0; await markDone(wt, tasksRel, next.id); }
       else { failedOrBlocked.add(next.id); if (res.status === 'FAILED') st.consecutiveFails++; }
     }
@@ -226,13 +320,22 @@ async function runFeature(ctx) {
       L.add('task_skipped', { feature, task: t.id, status: 'NOT-STARTED', reason: stopWhy ? `run stopped: ${stopWhy}` : 'not reached' });
 
     const ahead = Number(await G.gitOut(wt, ['rev-list', '--count', `${base}..HEAD`]) || 0);
-    const allDone = fin.every(t => t.done);
-    if (!ahead) { L.add('pr', { feature, skipped: 'no commits on the branch' }); L.add('feature_end', { feature, status: failedOrBlocked.size ? 'FAILED' : 'NOTHING-TO-DO' }); return; }
-    if (stopWhy && stopWhy !== 'time' && stopWhy !== 'budget' && stopWhy !== 'consecutive-failures') { L.add('pr', { feature, skipped: `run aborted (${stopWhy})` }); L.add('feature_end', { feature, status: 'ABORTED' }); return; }
+    const human = waitingOnHuman(fin);
+    const unfinished = fin.filter(t => !t.done && !human.has(t.id)).length;
+    if (!ahead) {
+      const status = failedOrBlocked.size ? 'FAILED' : 'NOTHING-TO-DO';
+      if (unfinished) recordOutcome(repo, batch, feature, `no task landed (${unfinished} unfinished)`);
+      L.add('feature_end', { feature, status }); return;
+    }
+    if (stopWhy && !['time', 'budget', 'consecutive-failures'].includes(stopWhy)) {
+      recordOutcome(repo, batch, feature, `run aborted (${stopWhy})`);
+      L.add('feature_end', { feature, status: 'ABORTED' }); return;
+    }
 
-    await finishFeature({ ...ctx, wt, branch, allDone, humanLeft: fin.filter(t => !t.done && t.autonomy === 'human').length, failedCount: failedOrBlocked.size, stopWhy });
+    await finishFeature({ ...ctx, wt, branch, ranTasks, unfinished, failedCount: failedOrBlocked.size, stopWhy });
   } catch (e) {
     L.add('error', { where: 'feature', feature, message: e.message });
+    if (!cfg.dryRun) recordOutcome(repo, batch, feature, `error: ${e.message}`);
     L.add('feature_end', { feature, status: 'ERROR', error: e.message });
   }
 }
@@ -283,9 +386,9 @@ async function runTask(ctx) {
     const preHead = await G.head(wt);
     L.add('task_start', { feature, task: task.id, attempt });
 
-    let prompt = `/ccs-core:ccs-run-task ${feature} ${task.id}`;
-    if (retryNote) { const rel = `.ccs/retry/${task.id}.md`; mkdirSync(join(wt, '.ccs/retry'), { recursive: true }); writeFileSync(join(wt, rel), retryNote); prompt += ` retry=${rel}`; }
-    const r = await run(cfg.claudeBin, claudeArgs({ cfg, prompt, settingsFile, pluginDirs, budget: slice }), { cwd: wt, timeoutMs: cfg.taskTimeoutMin * 60e3, graceMs: 30000 });
+    let taskArgs = `${feature} ${task.id}`;
+    if (retryNote) { const rel = `.ccs/retry/${task.id}.md`; mkdirSync(join(wt, '.ccs/retry'), { recursive: true }); writeFileSync(join(wt, rel), retryNote); taskArgs += ` retry=${rel}`; }
+    const r = await run(cfg.claudeBin, claudeArgs({ cfg, prompt: stepPrompt('run-task', taskArgs), settingsFile, pluginDirs, budget: slice }), { cwd: wt, timeoutMs: cfg.taskTimeoutMin * 60e3, graceMs: 30000 });
     writeFileSync(join(logs, `${task.id}.attempt${attempt}.json`), r.stdout);
     if (r.stderr.trim()) writeFileSync(join(logs, `${task.id}.attempt${attempt}.err`), r.stderr);
 
@@ -335,6 +438,7 @@ async function runGate(wt, runDir, feature) {
   const lines = d.stdout.split('\n').filter(l => l.includes('\t'));
   if (!lines.length) return { ok: false, rows: [{ dir: '.', kind: 'detect', exit: 'UNKNOWN' }] };
   const rows = [];
+  mkdirSync(join(runDir, 'logs', feature), { recursive: true }); // no task may have run this time
   for (const l of lines) {
     const [dir, , kind, cmd] = l.split('\t');
     if (!['test', 'typecheck', 'lint', 'suite'].includes(kind)) continue;
@@ -345,13 +449,31 @@ async function runGate(wt, runDir, feature) {
   return { ok: rows.length > 0 && rows.every(x => x.exit === 0), rows };
 }
 
-// ------------------------------------------------------------------ review -> fix -> PR
+// ------------------------------------------------------------------ re-runs
+// A saved review still counts when no task ran and the review commit is still the tip of the branch.
+async function priorReview(wt, feature) {
+  const head = await G.head(wt);
+  if (!head || (await G.gitOut(wt, ['log', '-1', '--format=%H', '--', `specs/${feature}/review`])) !== head) return null;
+  const files = (await G.gitOut(wt, ['show', '--name-only', '--format=', head, '--', `specs/${feature}/review`]) || '').split('\n').filter(Boolean);
+  const artifact = files.sort().pop();
+  const text = artifact ? rd(join(wt, artifact)) : '';
+  const parsed = parseVerdict(text);
+  if (parsed.claimed === 'UNPARSEABLE') return null;
+  return { ...parsed, artifact, round: Number((artifact.match(/round(\d+)/) || [])[1] || 1), reviewer: (text.match(/reviewer: (\w+)/) || [])[1] || 'unknown' };
+}
+
+// ------------------------------------------------------------------ review -> fix -> batch
 async function finishFeature(ctx) {
-  const { cfg, repo, base, feature, wt, branch, L, st, runDir, allDone, humanLeft, failedCount, stopWhy, settingsFile, pluginDirs } = ctx;
+  const { cfg, repo, base, batch, feature, wt, branch, L, st, runDir, unfinished, failedCount, stopWhy, settingsFile, pluginDirs } = ctx;
   let gate = await runGate(wt, runDir, feature); L.add('gate', { feature, ok: gate.ok, rows: gate.rows });
   let verdict = 'NONE';
+  const prior = ctx.ranTasks ? null : await priorReview(wt, feature);
+  if (prior) {
+    verdict = prior.verdict;
+    L.add('review', { feature, round: prior.round, reviewer: prior.reviewer, verdict, counts: prior.counts, costUsd: 0, artifact: prior.artifact, note: 'reused: nothing changed since the last review' });
+  }
 
-  for (let round = 1; round <= cfg.reviewRounds + 1; round++) {
+  for (let round = 1; !prior && round <= cfg.reviewRounds + 1; round++) {
     if (st.aborted) break;
     if (st.spent >= cfg.budget - 0.5) { st.stop = st.stop || 'budget'; break; }
     const rv = await reviewOnce({ wt, feature, base, round, runDir, cfg: { ...cfg, reviewBudget: Math.min(cfg.reviewBudget, cfg.budget - st.spent - 0.1) }, pluginRoot: PLUGIN });
@@ -359,7 +481,7 @@ async function finishFeature(ctx) {
     L.add('review', { feature, round, reviewer: rv.reviewer, verdict: rv.verdict, counts: rv.counts, costUsd: rv.costUsd, artifact: rv.artifact, note: rv.note });
     await G.git(wt, ['add', `specs/${feature}/review`]); await G.git(wt, ['commit', '-q', '-m', `docs(review): independent review round ${round} (${rv.reviewer})`]);
     if (rv.verdict === 'APPROVED' || round > cfg.reviewRounds) break;
-    if (!rv.counts.CRITICAL && !rv.counts.HIGH && rv.verdict !== 'UNPARSEABLE') break; // only MEDIUM/LOW: ship as draft with findings, do not churn
+    if (!rv.counts.CRITICAL && !rv.counts.HIGH && rv.verdict !== 'UNPARSEABLE') break; // only MEDIUM/LOW: leave out with findings, do not churn
     if (rv.verdict === 'UNPARSEABLE') break;
 
     // fix in a FRESH session that sees only the findings
@@ -367,7 +489,7 @@ async function finishFeature(ctx) {
     writeFileSync(join(wt, rel), `# Findings to fix (round ${round})\n\n${rv.text}\n`);
     const slice = Math.min(cfg.taskBudget, cfg.budget - st.spent - 0.1); if (slice < 0.5) { st.stop = st.stop || 'budget'; break; }
     const preHead = await G.head(wt);
-    const r = await run(cfg.claudeBin, claudeArgs({ cfg, prompt: `/ccs-core:ccs-run-fix ${feature} findings=${rel}`, settingsFile, pluginDirs, budget: slice }), { cwd: wt, timeoutMs: cfg.taskTimeoutMin * 60e3, graceMs: 30000 });
+    const r = await run(cfg.claudeBin, claudeArgs({ cfg, prompt: stepPrompt('run-fix', `${feature} findings=${rel}`), settingsFile, pluginDirs, budget: slice }), { cwd: wt, timeoutMs: cfg.taskTimeoutMin * 60e3, graceMs: 30000 });
     let cost = 0; try { cost = Number(JSON.parse(r.stdout).total_cost_usd) || 0; } catch { /* */ }
     st.spent += cost; L.add('fix', { feature, round, costUsd: cost, exitCode: r.code });
     writeFileSync(join(runDir, 'logs', feature, `fix-r${round}.json`), r.stdout);
@@ -375,47 +497,18 @@ async function finishFeature(ctx) {
     gate = await runGate(wt, runDir, feature); L.add('gate', { feature, ok: gate.ok, rows: gate.rows });
   }
 
-  const clean = allDone && !humanLeft && !failedCount && verdict === 'APPROVED' && gate.ok;
-  const draft = !clean;
   const reasons = [];
-  if (!allDone) reasons.push('not every task is done');
-  if (humanLeft) reasons.push(`${humanLeft} human task(s) remain`);
   if (failedCount) reasons.push(`${failedCount} task(s) failed or blocked`);
+  else if (unfinished) reasons.push(`${unfinished} task(s) not finished`);
   if (verdict !== 'APPROVED') reasons.push(`independent review: ${verdict}`);
   if (!gate.ok) reasons.push('final gate not green');
-  if (stopWhy) reasons.push(`run stopped: ${stopWhy}`);
+  if (reasons.length && stopWhy) reasons.push(`run stopped: ${stopWhy}`);
 
-  if (cfg.noPr) { L.add('pr', { feature, skipped: '--no-pr' }); L.add('feature_end', { feature, status: clean ? 'READY' : 'PARTIAL' }); return; }
-  await openPr({ cfg, repo, base, feature, wt, branch, L, draft, reasons, runDir, clean });
-}
-
-async function openPr({ cfg, repo, base, feature, wt, branch, L, draft, reasons, runDir, clean }) {
-  try {
-    if (!branch.startsWith('ccs/') || branch === base) throw new Error(`refusing to push ${branch}`);
-    const remote = await G.gitOut(repo, ['remote', 'get-url', 'origin']);
-    if (!remote) { L.add('pr', { feature, skipped: 'no origin remote' }); L.add('feature_end', { feature, status: clean ? 'READY' : 'PARTIAL' }); return; }
-    const push = await G.git(wt, ['push', '-u', 'origin', branch], { timeoutMs: 180000 });
-    if (push.code !== 0) throw new Error(`push failed: ${tail(push.stderr, 3)}`);
-    const labels = draft ? ['needs-human'] : [];
-    if (draft) await run('gh', ['label', 'create', 'needs-human', '--color', 'D93F0B', '--description', 'Autonomous run left open items', '--force'], { cwd: wt, timeoutMs: 30000, graceMs: 1000 });
-    const { tasks } = parseTasks(rd(join(wt, `specs/${feature}/tasks.md`)));
-    const title = (rd(join(wt, `specs/${feature}/spec.md`)).match(/^# Feature Spec:\s*(.+)$/m) || [, feature])[1].trim();
-    const body = [`## ${title}`, '', `Autonomous run branch \`${branch}\` for \`specs/${feature}\`. Spec, plan, tasks and per-task evidence are in the diff.`, '',
-      `**State:** ${draft ? 'DRAFT: needs a human' : 'ready for review'}`, ...(reasons.length ? ['', '**Open items:**', ...reasons.map(r => `- ${r}`)] : []), '',
-      '### Tasks', ...tasks.map(t => `- [${t.done ? 'x' : ' '}] ${t.id} ${t.title}${t.autonomy === 'human' ? ' _(human)_' : ''}`), '',
-      '### Independent review', `See \`specs/${feature}/review/\` (written by a fresh session that did not see the implementation notes).`, '',
-      `_Run \`${cfg.runId || 'see ccs-reports/latest.html'}\`; the HTML report is local and git-ignored._`].join('\n');
-    const bodyFile = join(runDir, `${feature}.pr-body.md`); writeFileSync(bodyFile, body);
-    const args = ['pr', 'create', '--base', base, '--head', branch, '--title', `${draft ? '[DRAFT] ' : ''}${title}`, '--body-file', bodyFile];
-    if (draft) args.push('--draft', '--label', 'needs-human');
-    let r = await run('gh', args, { cwd: wt, timeoutMs: 60000, graceMs: 1000 });
-    if (r.code !== 0 && draft) r = await run('gh', args.filter((a, i) => !(a === '--label' || args[i - 1] === '--label')), { cwd: wt, timeoutMs: 60000, graceMs: 1000 });
-    if (r.code !== 0) throw new Error(`gh pr create failed: ${tail(r.stderr, 3)}`);
-    const url = (r.stdout.match(/https?:\/\/\S+/g) || []).pop() || null;
-    L.add('pr', { feature, url, draft, labels: labels });
-    L.add('feature_end', { feature, status: clean ? 'READY' : 'PARTIAL' });
-  } catch (e) {
-    L.add('pr', { feature, error: e.message }); L.add('error', { where: 'pr', feature, message: e.message });
-    L.add('feature_end', { feature, status: 'PARTIAL', error: e.message });
-  }
+  if (!reasons.length && !st.aborted) {
+    const r = await G.git(batch.wt, ['merge', '--ff-only', '-q', branch]);
+    if (r.code !== 0) reasons.push(`could not add to the batch: ${tail(r.stderr, 3)}`);
+  } else if (st.aborted) reasons.push(`run aborted (${st.aborted})`);
+  const reason = reasons.join('; ') || null;
+  recordOutcome(repo, batch, feature, reason);
+  L.add('feature_end', { feature, status: reason ? 'LEFT-OUT' : 'IN-BATCH', reason });
 }

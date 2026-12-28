@@ -15,10 +15,10 @@ const out = (result, extra = {}) => { console.log(JSON.stringify({ result, total
 const git = (...x) => execFileSync('git', x, { cwd, encoding: 'utf8' });
 const counter = (name) => { const d = join(cwd, '.ccs/fake'); mkdirSync(d, { recursive: true }); const f = join(d, name);
   const n = (existsSync(f) ? Number(readFileSync(f, 'utf8')) : 0) + 1; writeFileSync(f, String(n)); return n; };
-appendFileSync(process.env.FAKE_LOG || '/dev/null', JSON.stringify({ argv: a.filter(x => x !== prompt), prompt: prompt.slice(0, 80), cwd }) + '\n');
+appendFileSync(process.env.FAKE_LOG || '/dev/null', JSON.stringify({ argv: a.filter(x => x !== prompt), prompt: prompt.slice(0, 80), unexpanded: /\$\{CLAUDE_PLUGIN_ROOT\}|\$ARGUMENTS|<plugin>\//.test(prompt), cwd }) + '\n');
 
 let m;
-if ((m = prompt.match(/^\/ccs-core:ccs-run-task (\S+) (T\d+)/))) {
+if ((m = prompt.match(/^CCS-RUN-TASK (\S+) (T\d+)/))) {
   const [, feature, id] = m;
   const attempt = counter(`${id}.attempts`);
   const beh = (JSON.parse(process.env.FAKE_BEHAVIOR || '{}')[id] || ['pass']);
@@ -34,7 +34,7 @@ if ((m = prompt.match(/^\/ccs-core:ccs-run-task (\S+) (T\d+)/))) {
   git('add', '-A'); git('commit', '-q', '-m', `feat(api): implement ${id}`);
   out(`TASK ${id}: PASS`);
 }
-if (prompt.startsWith('/ccs-core:ccs-run-fix')) {
+if (prompt.startsWith('CCS-RUN-FIX ')) {
   mkdirSync(join(cwd, 'src'), { recursive: true }); writeFileSync(join(cwd, 'src', 'fixed.txt'), 'fixed\n');
   git('add', '-A'); git('commit', '-q', '-m', 'fix(review): address findings'); out('FIX: DONE', { total_cost_usd: 0.05 });
 }

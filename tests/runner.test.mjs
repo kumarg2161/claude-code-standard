@@ -11,6 +11,7 @@ import { summarize } from '../plugins/ccs-core/bin/lib/summarize.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const RUN = join(here, '../plugins/ccs-core/bin/ccs-run.mjs');
+const PR = join(here, '../plugins/ccs-core/bin/ccs-pr.mjs');
 const FAKE = join(here, 'fixtures/fake-claude.mjs');
 const GHDIR = mkdtempSync(join(tmpdir(), 'fakegh-')); 
 writeFileSync(join(GHDIR, 'gh'), `#!/bin/sh\nexec node ${join(here, 'fixtures/fake-gh.mjs')} "$@"\n`); chmodSync(join(GHDIR, 'gh'), 0o755);
@@ -62,7 +63,7 @@ const statusOf = (s, id) => s.features[0].tasks.find(t => t.id === id);
 
 test('happy path: isolation, per-task commits, human + dependent skipped, review, report, main untouched', async () => {
   const { d } = makeRepo(); const mainHead = g(d, 'rev-parse', 'main');
-  const { done } = runner(d, ['--no-pr', '--budget-usd', '10']); const r = await done;
+  const { done } = runner(d, ['--budget-usd', '10']); const r = await done;
   assert.equal(r.code, 0, r.out);
   const s = summarize(ledgerOf(d));
   assert.equal(statusOf(s, 'T001').status, 'DONE'); assert.equal(statusOf(s, 'T002').status, 'DONE');
@@ -82,7 +83,7 @@ test('happy path: isolation, per-task commits, human + dependent skipped, review
 test('fail then pass retries with a fresh session; three failures end FAILED and the tree stays clean', async () => {
   const { d } = makeRepo();
   const beh = JSON.stringify({ T001: ['fail', 'pass'], T002: ['fail', 'fail', 'fail'] });
-  const { done, logs } = runner(d, ['--no-pr', '--budget-usd', '10'], { FAKE_BEHAVIOR: beh }); const r = await done;
+  const { done, logs } = runner(d, ['--budget-usd', '10'], { FAKE_BEHAVIOR: beh }); const r = await done;
   assert.equal(r.code, 0, r.out);
   const s = summarize(ledgerOf(d));
   assert.equal(statusOf(s, 'T001').status, 'DONE'); assert.equal(statusOf(s, 'T001').attempts.length, 2);
@@ -92,14 +93,15 @@ test('fail then pass retries with a fresh session; three failures end FAILED and
   const wt = join(d, '.ccs/worktrees/001-demo');
   assert.equal(g(wt, 'status', '--porcelain'), '', 'worktree clean after a failed task');
   assert.ok(existsSync(join(wt, '.ccs/retry/T001.md')), 'retry evidence handed to the next session');
-  const calls = readFileSync(logs.claude, 'utf8').trim().split('\n').map(JSON.parse).filter(c => c.prompt.startsWith('/ccs-core:ccs-run-task'));
+  const calls = readFileSync(logs.claude, 'utf8').trim().split('\n').map(JSON.parse).filter(c => c.prompt.startsWith('CCS-RUN-TASK'));
   assert.ok(calls.some(c => c.prompt.includes('retry=.ccs/retry/T001.md')));
+  assert.ok(calls.every(c => !c.unexpanded), 'step files are sent with placeholders filled in');
   for (const c of calls) { const f = c.argv; assert.ok(f.includes('--permission-prompts') && f.includes('none')); assert.ok(f.includes('--max-budget-usd')); assert.ok(!f.includes('--bare'), 'hooks must stay on'); assert.ok(!f.includes('--resume')); assert.equal(c.cwd.endsWith('001-demo'), true); }
 });
 
 test('BLOCKED task is not retried, reason recorded, dependants not started', async () => {
   const { d } = makeRepo();
-  const { done } = runner(d, ['--no-pr'], { FAKE_BEHAVIOR: JSON.stringify({ T001: ['blocked'] }) }); const r = await done;
+  const { done } = runner(d, [], { FAKE_BEHAVIOR: JSON.stringify({ T001: ['blocked'] }) }); const r = await done;
   assert.equal(r.code, 0, r.out);
   const s = summarize(ledgerOf(d));
   assert.equal(statusOf(s, 'T001').status, 'BLOCKED'); assert.equal(statusOf(s, 'T001').attempts.length, 1);
@@ -110,7 +112,7 @@ test('BLOCKED task is not retried, reason recorded, dependants not started', asy
 
 test('budget stop: stops starting work, records stop reason, still writes the report', async () => {
   const { d } = makeRepo();
-  const { done } = runner(d, ['--no-pr', '--budget-usd', '0.8'], { FAKE_COST: '0.5' }); const r = await done;
+  const { done } = runner(d, ['--budget-usd', '0.8'], { FAKE_COST: '0.5' }); const r = await done;
   const s = summarize(ledgerOf(d));
   assert.equal(s.run.stopReason, 'budget'); assert.equal(s.run.status, 'stopped');
   assert.equal(statusOf(s, 'T001').status, 'DONE'); assert.equal(statusOf(s, 'T002').status, 'NOT-STARTED');
@@ -120,7 +122,7 @@ test('budget stop: stops starting work, records stop reason, still writes the re
 
 test('SIGTERM mid-task: child killed, report still produced, run marked aborted', async () => {
   const { d } = makeRepo();
-  const { p, done } = runner(d, ['--no-pr'], { FAKE_BEHAVIOR: JSON.stringify({ T001: ['slow'] }) });
+  const { p, done } = runner(d, [], { FAKE_BEHAVIOR: JSON.stringify({ T001: ['slow'] }) });
   await new Promise(r => setTimeout(r, 2500)); p.kill('SIGTERM');
   const r = await done;
   assert.equal(r.code, 130, r.out);
@@ -131,7 +133,7 @@ test('SIGTERM mid-task: child killed, report still produced, run marked aborted'
 
 test('unapproved spec is skipped and reported; dry run creates no worktree and no sessions', async () => {
   const a = makeRepo({ status: 'CLARIFIED' });
-  assert.equal((await runner(a.d, ['--no-pr']).done).code, 0);
+  assert.equal((await runner(a.d, []).done).code, 0);
   const s = summarize(ledgerOf(a.d)); assert.equal(s.features[0].status, 'SKIPPED'); assert.match(s.features[0].skippedReason, /not APPROVED/);
   assert.ok(!existsSync(join(a.d, '.ccs/worktrees')));
 
@@ -144,34 +146,142 @@ test('unapproved spec is skipped and reported; dry run creates no worktree and n
 
 test('fix loop: CHANGES-REQUIRED -> fresh fix session -> re-review in a new session', async () => {
   const { d } = makeRepo();
-  const { done, logs } = runner(d, ['--no-pr', '--budget-usd', '10'], { FAKE_REVIEW: JSON.stringify(['changes', 'approved']) });
+  const { done, logs } = runner(d, ['--budget-usd', '10'], { FAKE_REVIEW: JSON.stringify(['changes', 'approved']) });
   assert.equal((await done).code, 0);
   const s = summarize(ledgerOf(d)); const rv = s.features[0].reviews;
   assert.equal(rv.length, 2); assert.equal(rv[0].verdict, 'CHANGES-REQUIRED'); assert.equal(rv[0].counts.HIGH, 1); assert.equal(rv[1].verdict, 'APPROVED');
   const calls = readFileSync(logs.claude, 'utf8').trim().split('\n').map(JSON.parse);
-  assert.ok(calls.some(c => c.prompt.startsWith('/ccs-core:ccs-run-fix')));
+  assert.ok(calls.some(c => c.prompt.startsWith('CCS-RUN-FIX') && !c.unexpanded));
   const reviews = calls.filter(c => c.prompt.startsWith('Review the feature branch'));
   assert.equal(reviews.length, 2); for (const c of reviews) { assert.ok(!c.argv.includes('--resume') && !c.argv.includes('--continue')); assert.ok(c.argv.includes('--no-session-persistence')); }
 });
 
-test('PR path: only the ccs/ branch is pushed; outstanding work opens a DRAFT labelled needs-human', async () => {
-  const { d, origin } = makeRepo({ withOrigin: true }); const mainHead = g(d, 'rev-parse', 'main');
-  const { done, logs } = runner(d, ['--budget-usd', '10']); const r = await done;
-  assert.equal(r.code, 0, r.out);
-  assert.equal(g(origin, 'rev-parse', 'main'), mainHead, 'origin/main must not move');
-  assert.match(g(origin, 'branch', '--list', 'ccs/*'), /ccs\/001-demo/);
-  const calls = readFileSync(logs.gh, 'utf8').trim().split('\n').map(JSON.parse);
-  const create = calls.find(a => a[0] === 'pr' && a[1] === 'create');
-  assert.ok(create.includes('--draft') && create.includes('needs-human') && create.includes('--head') && create.includes('ccs/001-demo'));
-  assert.ok(!calls.some(a => a[0] === 'pr' && ['merge', 'ready'].includes(a[1])), 'never merges');
-  const s = summarize(ledgerOf(d)); assert.equal(s.features[0].pr.url, 'https://github.com/acme/demo/pull/42'); assert.equal(s.features[0].pr.draft, true);
+const callsOf = file => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse) : []);
+const ALL_AUTO = TASKS.replace('autonomy: human (reason: visual design)', 'autonomy: auto');
+const oneTask = id => `# Tasks\n## Phase 1: Setup\n- [ ] ${id} [setup] [shared] Work ${id}\n      AC: AC-1.1 ok | check: npm run test\n      deps: none        autonomy: auto\n`;
+
+// Adds APPROVED features to the base branch. Task ids are unique so the fake claude can be steered per feature.
+function addFeatures(d, list) {
+  for (const [name, id, depends = 'none'] of list) {
+    mkdirSync(join(d, 'specs', name), { recursive: true });
+    writeFileSync(join(d, 'specs', name, 'spec.md'), `# Feature Spec: ${name}\n\n- **Status:** APPROVED\n- **Depends on:** ${depends}\n`);
+    writeFileSync(join(d, 'specs', name, 'plan.md'), '# Plan\n'); writeFileSync(join(d, 'specs', name, 'tasks.md'), oneTask(id));
+  }
+  g(d, 'add', '-A'); g(d, 'commit', '-q', '-m', 'approve specs');
+}
+const run = (d, id, env = {}) => runner(d, ['--budget-usd', '20', '--run-id', id], env);
+const feature = (d, name) => summarize(ledgerOf(d)).features.find(f => f.feature === name);
+const inBranch = (d, ref, path) => { try { g(d, 'cat-file', '-e', `${ref}:${path}`); return true; } catch { return false; } };
+const pr = (repo, args = [], env = {}) => {
+  const log = join(repo, '..', `gh-pr-${Math.random().toString(36).slice(2)}.log`);
+  const p = spawn('node', [PR, '--repo', repo, ...args], { cwd: repo, env: { ...process.env, PATH: `${GHDIR}:${process.env.PATH}`, FAKE_GH_LOG: log, ...env } });
+  let out = ''; p.stdout.on('data', x => out += x); p.stderr.on('data', x => out += x);
+  return new Promise(r => p.on('close', code => r({ code, out, gh: callsOf(log) })));
+};
+
+test('batch: later features build on earlier ones; nothing is pushed and gh is never called', async () => {
+  const { d, origin } = makeRepo({ tasks: ALL_AUTO, withOrigin: true });
+  addFeatures(d, [['002-next', 'T020', '001']]);
+  const mainHead = g(d, 'rev-parse', 'main');
+  const { done, logs } = run(d, 'r1'); const r = await done; assert.equal(r.code, 0, r.out);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH'); assert.equal(feature(d, '002-next').status, 'IN-BATCH');
+  assert.ok(inBranch(d, 'ccs/002-next', 'src/T001.txt'), '002 starts with 001 code');
+  for (const f of ['src/T001.txt', 'src/T020.txt']) assert.ok(inBranch(d, 'ccs/batch-r1', f), f);
+  assert.equal(g(d, 'rev-parse', 'main'), mainHead);
+  assert.equal(g(origin, 'branch', '--list', 'ccs/*'), '', 'nothing pushed');
+  assert.equal(callsOf(logs.gh).length, 0);
+  assert.equal(g(d, 'status', '--porcelain'), '');
 });
 
-test('PR path: everything done + APPROVED + gate green -> READY (not draft)', async () => {
-  const all = TASKS.replace('autonomy: human (reason: visual design)', 'autonomy: auto');
-  const { d } = makeRepo({ tasks: all, withOrigin: true });
-  const { done, logs } = runner(d, ['--budget-usd', '10']); assert.equal((await done).code, 0);
-  const create = readFileSync(logs.gh, 'utf8').trim().split('\n').map(JSON.parse).find(a => a[1] === 'create');
-  assert.ok(!create.includes('--draft')); assert.ok(!create.includes('--label'));
-  const s = summarize(ledgerOf(d)); assert.equal(s.counts.DONE, 4); assert.equal(s.features[0].pr.draft, false);
+test('batch: a failed feature is left out, its dependent is skipped, an unrelated one still gets in', async () => {
+  const { d } = makeRepo({ tasks: ALL_AUTO });
+  addFeatures(d, [['002-bad', 'T020'], ['003-needs-bad', 'T030', '002'], ['004-free', 'T040']]);
+  const r = await run(d, 'r1', { FAKE_BEHAVIOR: JSON.stringify({ T020: ['fail', 'fail', 'fail'] }) }).done; assert.equal(r.code, 0, r.out);
+  assert.equal(feature(d, '002-bad').status, 'FAILED');
+  assert.equal(feature(d, '003-needs-bad').status, 'SKIPPED'); assert.match(feature(d, '003-needs-bad').skippedReason, /depends on 002-bad/);
+  assert.equal(feature(d, '004-free').status, 'IN-BATCH');
+  assert.ok(g(d, 'branch', '--list', 'ccs/002-bad'), 'branch kept');
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'src/T040.txt'));
+});
+
+test('batch: a review asking for changes leaves the feature out and keeps its commits local', async () => {
+  const { d } = makeRepo({ tasks: ALL_AUTO });
+  const r = await run(d, 'r1', { FAKE_REVIEW: JSON.stringify(['changes']) }).done; assert.equal(r.code, 0, r.out);
+  assert.equal(feature(d, '001-demo').status, 'LEFT-OUT'); assert.match(feature(d, '001-demo').reason, /CHANGES-REQUIRED/);
+  assert.ok(inBranch(d, 'ccs/001-demo', 'src/T001.txt')); assert.ok(!inBranch(d, 'ccs/batch-r1', 'src/T001.txt'));
+});
+
+test('batch: a feature with only human tasks open is included, and the reviewer is told about them', async () => {
+  const { d } = makeRepo();
+  const r = await run(d, 'r1').done; assert.equal(r.code, 0, r.out);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH');
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'src/T002.txt'));
+  const { buildReviewPrompt } = await import('../plugins/ccs-core/bin/lib/review.mjs');
+  const prompt = await buildReviewPrompt({ wt: join(d, '.ccs/worktrees/001-demo'), feature: '001-demo', base: 'main' });
+  assert.match(prompt, /Left for a person[^\n]*\n- T003 Signup form\n- T004 After the form/);
+});
+
+test('re-run continues an unmerged batch; after a squash merge it starts a new one', async () => {
+  const { d } = makeRepo({ tasks: ALL_AUTO });
+  assert.equal((await run(d, 'r1').done).code, 0);
+  addFeatures(d, [['002-next', 'T020', '001']]);
+  const second = run(d, 'r2'); assert.equal((await second.done).code, 0);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH');
+  assert.equal(feature(d, '002-next').status, 'IN-BATCH');
+  assert.equal(summarize(ledgerOf(d)).run.batch, 'ccs/batch-r1');
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'src/T020.txt'));
+  assert.ok(!callsOf(second.logs.claude).some(c => c.cwd.endsWith('001-demo')), 'nothing paid for the feature already in the batch');
+
+  g(d, 'merge', '--squash', '-q', 'ccs/batch-r1'); g(d, 'commit', '-q', '-m', 'batch (squashed)');
+  addFeatures(d, [['003-after', 'T030', '002']]);
+  const third = await run(d, 'r3').done; assert.equal(third.code, 0, third.out);
+  assert.equal(summarize(ledgerOf(d)).run.batch, 'ccs/batch-r3');
+  assert.equal(feature(d, '001-demo').status, 'MERGED');
+  assert.equal(feature(d, '003-after').status, 'IN-BATCH');
+  assert.equal(g(d, 'diff', '--name-only', 'main', 'ccs/batch-r3', '--', 'src'), 'src/T030.txt', 'only the new work');
+});
+
+test('a base branch that conflicts with the batch stops the run cleanly', async () => {
+  const { d } = makeRepo({ tasks: ALL_AUTO });
+  assert.equal((await run(d, 'r1').done).code, 0);
+  mkdirSync(join(d, 'src'), { recursive: true }); writeFileSync(join(d, 'src/T001.txt'), 'written by a person\n');
+  g(d, 'add', '-A'); g(d, 'commit', '-q', '-m', 'conflicting change');
+  const r = await run(d, 'r2').done; assert.equal(r.code, 1);
+  assert.match(r.out, /conflicts with the batch branch ccs\/batch-r1/);
+  assert.equal(g(join(d, '.ccs/worktrees/batch'), 'status', '--porcelain'), '');
+  assert.match(readFileSync(join(d, 'ccs-reports/latest.html'), 'utf8'), /conflicts with the batch/);
+});
+
+test('ccs-pr: summary changes nothing, then one PR is created and later updated', async () => {
+  const { d, origin } = makeRepo({ withOrigin: true });
+  addFeatures(d, [['002-bad', 'T020']]);
+  assert.equal((await run(d, 'r1', { FAKE_BEHAVIOR: JSON.stringify({ T020: ['blocked'] }) }).done).code, 0);
+  const sum = await pr(d, ['--summary']); assert.equal(sum.code, 0, sum.out);
+  assert.match(sum.out, /Demo feature/); assert.match(sum.out, /Left for a person:\*\* T003/); assert.match(sum.out, /Not in this PR[\s\S]*002-bad/);
+  assert.equal(sum.gh.length, 0); assert.equal(g(origin, 'branch', '--list', 'ccs/*'), '');
+
+  const first = await pr(d); assert.equal(first.code, 0, first.out);
+  assert.deepEqual(first.gh.map(a => a[1]), ['list', 'create']);
+  assert.match(g(origin, 'branch', '--list', 'ccs/*'), /ccs\/batch-r1/);
+  const again = await pr(d, [], { FAKE_GH_PRS: JSON.stringify([{ url: 'https://github.com/acme/demo/pull/42', state: 'OPEN' }]) });
+  assert.deepEqual(again.gh.map(a => a[1]), ['list', 'edit']);
+});
+
+test('ccs-pr: refuses a branch that is not a batch, and says so when nothing is waiting', async () => {
+  const { d, origin } = makeRepo({ withOrigin: true });
+  assert.match((await pr(d)).out, /No batch is waiting/);
+  assert.equal((await run(d, 'r1').done).code, 0);
+  g(d, 'branch', 'sneaky', 'ccs/batch-r1');
+  writeFileSync(join(d, '.ccs/batch.json'), JSON.stringify({ branch: 'sneaky', base: 'main' }));
+  const r = await pr(d); assert.notEqual(r.code, 0); assert.match(r.out, /refusing to push sneaky/);
+  assert.equal(g(origin, 'branch', '--list', 'sneaky'), '');
+});
+
+test('ccs-pr: does not raise a second PR for a batch that was already merged', async () => {
+  const { d, origin } = makeRepo({ withOrigin: true });
+  assert.equal((await run(d, 'r1').done).code, 0);
+  const head = g(d, 'rev-parse', 'ccs/batch-r1');
+  const r = await pr(d, [], { FAKE_GH_PRS: JSON.stringify([{ url: 'https://github.com/acme/demo/pull/42', state: 'MERGED', headRefOid: head }]) });
+  assert.notEqual(r.code, 0); assert.match(r.out, /already merged/);
+  assert.deepEqual(r.gh.map(a => a[1]), ['list']); assert.equal(g(origin, 'branch', '--list', 'ccs/*'), '');
 });
