@@ -24,7 +24,11 @@ This command never starts the run itself (it can take hours and must outlive thi
    finished features collect on one local `ccs/batch-*` branch, per-task fresh sessions, review by a fresh session or Codex, and an HTML report is written even if
    the run is killed.
 5. **Schedule (optional).** If asked, fill `${CLAUDE_PLUGIN_ROOT}/templates/ccs-overnight.plist` (replace `__NODE__`, `__RUNNER__`, `__REPO__`,
-   `__HOUR__`, `__MINUTE__`, `__ARGS__`) into `~/Library/LaunchAgents/com.ccs.overnight.plist` and print the
+   `__HOUR__`, `__MINUTE__`, `__ARGS__`, `__PATH__`) into `~/Library/LaunchAgents/com.ccs.overnight.plist` and print the
    `launchctl bootstrap gui/$(id -u) <plist>` command for the user to run. Do not load it yourself. Warn that the runner path contains the plugin
    version, so the schedule must be regenerated after a plugin update.
+   launchd does not read your shell profile, so `__PATH__` must be built now: the directories of
+   `command -v node pnpm npm yarn claude git jq python3 gh codex` (skip what is missing), without duplicates, then
+   `/usr/bin:/bin`. A Node version manager puts `node` in a versioned folder: regenerate after upgrading Node. A scheduled
+   run also has none of your shell's exported variables.
 6. **Morning:** the report is `ccs-reports/latest.html`; logs are in `.ccs/runs/<run-id>/logs/`. Raise the one PR with `/ccs-core:ccs`.

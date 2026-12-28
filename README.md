@@ -106,6 +106,16 @@ Read [`docs/PIPELINE.md`](docs/PIPELINE.md) before your first spec: **acceptance
 downstream.** Read [`docs/AUTONOMY.md`](docs/AUTONOMY.md) before your first unattended run: it lists each guardrail,
 what enforces it, and which ones are only instructions.
 
+## Working as a team
+
+- **One run owner per repository.** The batch and the run ledger live on the machine that ran them.
+- **Merge approved specs before a run.** Pull the base branch first, and push new specs soon: feature numbers are checked
+  against what you have fetched, not against a colleague's unpushed work.
+- **A person reviews every batch PR.** The automated review is a model and does not replace it.
+- **Unattended runs need a machine without production access.** See `docs/AUTONOMY.md`.
+- **Keep these with people:** product decisions, auth and payments, shared-database migrations, new dependencies, visual
+  design, device testing, CI/CD and operations. The toolkit does not deploy or monitor anything.
+
 ## The report
 
 `ccs-reports/<run-id>.html` (and `latest.html`), written even if the run is killed. Generated from an append-only
@@ -115,10 +125,10 @@ per-task status/attempts/verdict/time/cost/commit, error excerpts, what is unpro
 
 ## Status: what is verified and what is not
 
-**Verified (automated, in `tests/`):** 35 node tests and 24 hook cases (`node --test tests/*.test.mjs`,
+**Verified (automated, in `tests/`):** 41 node tests and 45 hook cases (`node --test tests/*.test.mjs`,
 `/bin/bash tests/hooks.sh`), covering the tasks parser and linter, report rendering (including injection and truncated ledgers),
 and the runner and PR script against a fake `claude`/`gh` with real git: isolation, retries, BLOCKED, budget stop, SIGTERM,
-dry run, unapproved specs, the fix loop, batch inclusion and dependencies, re-runs before and after a squash merge, base
+dry run, unapproved specs, the fix loop (review and gate), the run lock, environment filtering, pack discovery, batch inclusion and dependencies, re-runs before and after a squash merge, base
 conflicts, and that a run never pushes.
 
 **Verified once by hand with the real model in 0.1.0, before the single entry point and batch branch (cost about $0.7):** a dependency-free fixture, two tasks, both PASS with red-first
@@ -130,7 +140,7 @@ evidence, a fresh-session review that stayed out of the implementer's notes, `ma
 - A run against a real **TypeScript monorepo** (pnpm, Vitest, React, Expo). The stack packs are written from convention, not exercised.
 - A real **GitHub push and PR** from `ccs-pr.mjs` (`gh` is faked in tests). Do the first one on a throwaway repo.
 - The **Codex reviewer** path (Codex was not installed here; flags are unconfirmed and it falls back to Claude).
-- Marketplace **install flow** and the **launchd** template (template syntax is lint-checked, never loaded).
+- A real run with marketplace-installed packs, and the **launchd** template (never loaded).
 - Multi-feature and long runs; parallel tasks (not implemented).
 
 ## Known limits

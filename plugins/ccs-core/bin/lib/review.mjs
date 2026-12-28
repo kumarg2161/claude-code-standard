@@ -74,17 +74,18 @@ export async function reviewOnce({ wt, feature, base, round, runDir, cfg, plugin
   const tryCodex = want === 'codex' || (want === 'auto' && cfg.codexAvailable);
   if (tryCodex) {
     // UNVERIFIED on this machine (codex is not installed here): flags follow `codex exec` docs; any failure falls back.
-    const r = await run(cfg.codexBin, ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'], { cwd: wt, input: `${sys}\n\n${prompt}`, timeoutMs: cfg.reviewTimeoutMs, graceMs: 5000 });
+    const r = await run(cfg.codexBin, ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'], { cwd: wt, baseEnv: cfg.modelEnv, input: `${sys}\n\n${prompt}`, timeoutMs: cfg.reviewTimeoutMs, graceMs: 5000 });
     writeFileSync(join(logs, `review-r${round}.codex.out`), r.stdout + '\n--- stderr ---\n' + r.stderr);
     if (r.code === 0 && parseVerdict(r.stdout).claimed !== 'UNPARSEABLE') { reviewer = 'codex'; text = r.stdout; }
     else note = `codex review failed (exit ${r.code}); fell back to claude`;
   }
   if (!reviewer) {
-    const args = ['-p', prompt, '--append-system-prompt', sys, '--output-format', 'json', '--permission-mode', 'dontAsk',
+    // The prompt goes in on stdin: it can carry a large diff, and one argument is limited (about 128 KB on Linux).
+    const args = ['-p', '--append-system-prompt', sys, '--output-format', 'json', '--permission-mode', 'dontAsk',
       '--permission-prompts', 'none', '--allowedTools', 'Read,Grep,Glob', '--disallowedTools', 'Read(**/specs/**/tasks/**)',
       '--setting-sources', 'project,local', '--max-budget-usd', String(Math.max(0.5, cfg.reviewBudget)), '--no-session-persistence'];
     if (cfg.reviewModel || cfg.model) args.push('--model', cfg.reviewModel || cfg.model);
-    const r = await run(cfg.claudeBin, args, { cwd: wt, timeoutMs: cfg.reviewTimeoutMs, graceMs: 15000 });
+    const r = await run(cfg.claudeBin, args, { cwd: wt, baseEnv: cfg.modelEnv, input: prompt, timeoutMs: cfg.reviewTimeoutMs, graceMs: 15000 });
     writeFileSync(join(logs, `review-r${round}.claude.json`), r.stdout);
     try { const j = JSON.parse(r.stdout); text = String(j.result || ''); cost = j.total_cost_usd || 0; } catch { text = r.stdout; }
     reviewer = 'claude';

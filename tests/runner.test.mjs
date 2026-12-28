@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync, readdirSync, chmodSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync, readdirSync, chmodSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -284,4 +284,70 @@ test('ccs-pr: does not raise a second PR for a batch that was already merged', a
   const r = await pr(d, [], { FAKE_GH_PRS: JSON.stringify([{ url: 'https://github.com/acme/demo/pull/42', state: 'MERGED', headRefOid: head }]) });
   assert.notEqual(r.code, 0); assert.match(r.out, /already merged/);
   assert.deepEqual(r.gh.map(a => a[1]), ['list']); assert.equal(g(origin, 'branch', '--list', 'ccs/*'), '');
+});
+
+// The gate is run by the runner itself: make `npm run test` depend on a file only a fix session writes.
+function gateRepo(testJs) {
+  const { d } = makeRepo({ tasks: oneTask('T001') });
+  writeFileSync(join(d, 'test.js'), testJs); g(d, 'commit', '-qam', 'gate');
+  return d;
+}
+
+test('gate: a red gate gets a fix session before review, then the feature joins the batch', async () => {
+  const d = gateRepo("process.exit(require('fs').existsSync('src/fixed.txt') ? 0 : 1)\n");
+  const { done, logs } = run(d, 'r1'); const r = await done; assert.equal(r.code, 0, r.out);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
+  const calls = callsOf(logs.claude).map(c => c.prompt.split(/[ \n]/)[0]);
+  assert.deepEqual(calls, ['CCS-RUN-TASK', 'CCS-RUN-FIX', 'Review'], 'no review is paid for while the gate is red');
+});
+
+test('gate: a gate that stays red stops after --review-rounds fixes, and a re-run tries again', async () => {
+  const d = gateRepo('process.exit(1)\n');
+  const first = run(d, 'r1'); assert.equal((await first.done).code, 0);
+  assert.equal(feature(d, '001-demo').status, 'LEFT-OUT'); assert.match(feature(d, '001-demo').reason, /not run \(gate not green\).*final gate not green/);
+  assert.equal(callsOf(first.logs.claude).filter(c => c.prompt.startsWith('CCS-RUN-FIX')).length, 2);
+  const second = run(d, 'r2'); assert.equal((await second.done).code, 0);
+  assert.ok(callsOf(second.logs.claude).some(c => c.prompt.startsWith('CCS-RUN-FIX')), 'the left-out feature is not stuck');
+});
+
+test('env: database and cloud variables reach neither sessions nor the gate, unless the project passes them', async () => {
+  const d = gateRepo("process.exit(process.env.DATABASE_URL || !process.env.PASSED_DB_URL ? 1 : 0)\n");
+  mkdirSync(join(d, '.claude'), { recursive: true }); writeFileSync(join(d, '.claude/ccs-run.json'), JSON.stringify({ passEnv: ['PASSED_DB_URL'] }));
+  g(d, 'add', '-A'); g(d, 'commit', '-qm', 'pass list');
+  const { done, logs } = run(d, 'r1', { DATABASE_URL: 'postgres://prod', AWS_SECRET_ACCESS_KEY: 'x', PASSED_DB_URL: 'postgres://local', CLAUDE_CODE_USE_BEDROCK: '' });
+  const r = await done; assert.equal(r.code, 0, r.out);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
+  for (const c of callsOf(logs.claude)) assert.deepEqual(c.env, ['PASSED_DB_URL'], c.prompt);
+  assert.ok(ledgerOf(d).find(e => e.ev === 'env').removed.includes('DATABASE_URL'));
+});
+
+test('plugins: an enabled stack pack from the marketplace install is loaded; a disabled one is not', async () => {
+  const { d } = makeRepo();
+  const pack = (name) => { const p = mkdtempSync(join(tmpdir(), `${name}-`)); mkdirSync(join(p, '.claude-plugin'));
+    writeFileSync(join(p, '.claude-plugin/plugin.json'), JSON.stringify({ name })); return p; };
+  const on = pack('ccs-fake-on'), off = pack('ccs-fake-off');
+  const list = [{ id: 'ccs-fake-on@m', enabled: true, installPath: on }, { id: 'ccs-fake-off@m', enabled: false, installPath: off }];
+  // no --no-auto-plugin-dirs here: this is the discovery under test
+  const p = spawn('node', [RUN, '--repo', d, '--claude-bin', FAKE, '--no-install'], { env: { ...process.env, FAKE_PLUGINS: JSON.stringify(list) } });
+  assert.equal(await new Promise(res => p.on('close', res)), 0);
+  const loaded = ledgerOf(d).find(e => e.ev === 'plugins').loaded;
+  assert.ok(loaded.includes('ccs-fake-on')); assert.ok(!loaded.includes('ccs-fake-off'));
+});
+
+test('lock: a second run is refused while one is active; a lock left by a dead process is taken over', async () => {
+  const { d } = makeRepo();
+  const first = run(d, 'r1', { FAKE_BEHAVIOR: JSON.stringify({ T001: ['slow'] }) });
+  for (let i = 0; i < 100 && !existsSync(join(d, '.ccs/run.lock')); i++) await new Promise(r => setTimeout(r, 100));
+  const second = await run(d, 'r2').done; assert.equal(second.code, 2, second.out); assert.match(second.out, /another run is active/);
+  first.p.kill('SIGTERM'); await first.done;
+  assert.ok(!existsSync(join(d, '.ccs/run.lock')), 'released on exit');
+  writeFileSync(join(d, '.ccs/run.lock'), '999999999');
+  const third = await run(d, 'r3').done; assert.equal(third.code, 0, third.out);
+});
+
+test('entry point: the runner also starts from a symlinked path with a space', async () => {
+  const link = join(mkdtempSync(join(tmpdir(), 'ccs link ')), 'plugin dir');
+  symlinkSync(join(here, '../plugins/ccs-core'), link);
+  const out = execFileSync('node', [join(link, 'bin/ccs-run.mjs'), '--help'], { encoding: 'utf8' });
+  assert.match(out, /--budget-usd/);
 });

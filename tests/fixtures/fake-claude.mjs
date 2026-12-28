@@ -8,14 +8,16 @@ import { join } from 'node:path';
 
 const a = process.argv.slice(2);
 if (a.includes('--version')) { console.log('9.9.9 (fake)'); process.exit(0); }
-const prompt = a[a.indexOf('-p') + 1] || '';
+if (a[0] === 'plugin') { console.log(process.env.FAKE_PLUGINS || '[]'); process.exit(0); }
+const next = a[a.indexOf('-p') + 1] || '';
+const prompt = next && !next.startsWith('--') ? next : readFileSync(0, 'utf8'); // the review prompt arrives on stdin
 const cost = Number(process.env.FAKE_COST || 0.11);
 const cwd = process.cwd();
 const out = (result, extra = {}) => { console.log(JSON.stringify({ result, total_cost_usd: cost, is_error: false, ...extra })); process.exit(0); };
 const git = (...x) => execFileSync('git', x, { cwd, encoding: 'utf8' });
 const counter = (name) => { const d = join(cwd, '.ccs/fake'); mkdirSync(d, { recursive: true }); const f = join(d, name);
   const n = (existsSync(f) ? Number(readFileSync(f, 'utf8')) : 0) + 1; writeFileSync(f, String(n)); return n; };
-appendFileSync(process.env.FAKE_LOG || '/dev/null', JSON.stringify({ argv: a.filter(x => x !== prompt), prompt: prompt.slice(0, 80), unexpanded: /\$\{CLAUDE_PLUGIN_ROOT\}|\$ARGUMENTS|<plugin>\//.test(prompt), cwd }) + '\n');
+appendFileSync(process.env.FAKE_LOG || '/dev/null', JSON.stringify({ argv: a.filter(x => x !== prompt), prompt: prompt.slice(0, 80), unexpanded: /\$\{CLAUDE_PLUGIN_ROOT\}|\$ARGUMENTS|<plugin>\//.test(prompt), cwd, env: ['DATABASE_URL', 'AWS_SECRET_ACCESS_KEY', 'PASSED_DB_URL'].filter(k => process.env[k]) }) + '\n');
 
 let m;
 if ((m = prompt.match(/^CCS-RUN-TASK (\S+) (T\d+)/))) {
@@ -35,7 +37,7 @@ if ((m = prompt.match(/^CCS-RUN-TASK (\S+) (T\d+)/))) {
   out(`TASK ${id}: PASS`);
 }
 if (prompt.startsWith('CCS-RUN-FIX ')) {
-  mkdirSync(join(cwd, 'src'), { recursive: true }); writeFileSync(join(cwd, 'src', 'fixed.txt'), 'fixed\n');
+  mkdirSync(join(cwd, 'src'), { recursive: true }); writeFileSync(join(cwd, 'src', 'fixed.txt'), `fixed ${counter('fix.rounds')}\n`);
   git('add', '-A'); git('commit', '-q', '-m', 'fix(review): address findings'); out('FIX: DONE', { total_cost_usd: 0.05 });
 }
 if (prompt.startsWith('Review the feature branch')) {

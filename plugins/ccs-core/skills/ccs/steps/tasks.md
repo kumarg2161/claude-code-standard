@@ -17,7 +17,8 @@ Generate tasks for chosen by the router.
    - `deps:` must reference earlier task ids; no cycles.
 5. **Autonomy.** Default `autonomy: auto`. Use `autonomy: human (reason: ...)` for: ambiguous requirements,
    visual/design-heavy work, auth/crypto/access-control, new architecture decisions, migrations against
-   anything but a local database, anything needing a device/simulator, credentials or external accounts.
+   anything but a local database, anything needing a device/simulator, credentials or external accounts, and scaffolding or any task that adds or
+   installs a dependency (runs cannot install; they only restore the lockfile).
    List each human task and its reason under `## Not automatable (human)`.
 6. Run `node "<plugin>/bin/ccs-lint.mjs" specs/NNN-slug` and fix every ERROR before finishing.
 7. Print task counts (auto / human) and the phase list.

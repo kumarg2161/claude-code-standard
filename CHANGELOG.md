@@ -31,6 +31,17 @@ versions follow [SemVer](https://semver.org/). All four plugins share one versio
 - The `.ccs/handoff` exception in the Stop hook (testplan and implement no longer run on their own).
 
 ### Fixed
+- **The secret scan blocked ordinary code** such as `passwordHash: user.passwordHash` or a class name containing `sk-`. In
+  source files only quoted literals count, and a commit is judged on the lines it adds.
+- **A red final gate left a feature stuck.** It now gets a fix session, and an old approval is not reused while the gate is red.
+- Unattended sessions and gate commands no longer inherit database or cloud variables (`passEnv` in `.claude/ccs-run.json` opts
+  in). The Bash guard denies `prisma migrate reset`, `prisma db push` and `drizzle-kit push/drop`.
+- Stack packs installed from a marketplace are loaded in runs.
+- A second run in the same repository is refused.
+- The runner and report scripts did nothing when started through a symlink or a path with spaces.
+- Large diffs are passed to the reviewer on stdin, not as a command argument.
+- The launchd template takes your real `PATH`. The task template marks scaffolding as human work.
+- Feature numbers also check remote branches.
 - **Re-running a feature with no task left** could fail at the final gate because its log folder did not exist.
 - A re-run no longer pays for a second review of an unchanged feature.
 

@@ -4,13 +4,14 @@
 // For every APPROVED feature: worktree + branch cut from the batch -> one FRESH headless session per task (retries capped)
 // -> deterministic gate -> independent review (fresh session / codex) -> fix loop -> added to the batch branch if clean.
 // Nothing is pushed: a person raises one PR for the batch (ccs-pr.mjs). Status comes from files, exit codes and git.
-import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Ledger } from './lib/ledger.mjs';
 import { parseTasks, nextRunnable, classifyBlocked, waitingOnHuman, isDelivered, parseDepends, orderFeatures } from './lib/tasks.mjs';
 import { readState, writeState, featureDirs, tasksAt, doneIds, pendingFeatures } from './lib/batch.mjs';
-import { run, killAll, tail } from './lib/proc.mjs';
+import { run, killAll, tail, isMain } from './lib/proc.mjs';
+import { scrubEnv } from './lib/env.mjs';
 import * as G from './lib/git.mjs';
 import { reviewOnce, parseVerdict } from './lib/review.mjs';
 import { writeReport } from './ccs-report.mjs';
@@ -70,14 +71,16 @@ export function parseUntil(s, now = new Date()) {
 }
 
 // ------------------------------------------------------------------ main
-const isMain = import.meta.url === `file://${process.argv[1]}`;
-if (isMain) main().catch(e => { console.error(e); process.exit(1); });
+if (isMain(import.meta.url)) main().catch(e => { console.error(e); process.exit(1); });
 
 async function main() {
   const cfg = parseArgs(process.argv.slice(2));
   const repo = await G.toplevel(cfg.repo);
   if (!repo) { console.error('not inside a git repository'); process.exit(2); }
   if (await G.isLinkedWorktree(repo)) { console.error('run ccs-run from the main checkout, not from a linked worktree'); process.exit(2); }
+
+  // Two runs at once would overwrite each other's batch state and worktrees. A dry run changes neither.
+  if (!cfg.dryRun) takeLock(repo);
 
   const runId = cfg.runId || new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   cfg.runId = runId;
@@ -92,6 +95,11 @@ async function main() {
   const st = { aborted: null, spent: 0, stop: null, consecutiveFails: 0, finalized: false, status: 'complete' };
   cfg.codexAvailable = cfg.reviewer !== 'claude' && (await run(cfg.codexBin, ['--version'], { timeoutMs: 8000, graceMs: 500 })).code === 0;
   cfg.reviewTimeoutMs = 30 * 60e3;
+
+  const override = readOverride(repo);
+  const forModel = scrubEnv(process.env, { pass: override.passEnv, forModel: true });
+  const forGate = scrubEnv(process.env, { pass: override.passEnv });
+  cfg.modelEnv = forModel.env; cfg.gateEnv = forGate.env;
 
   const finalize = (sync = false) => {
     if (st.finalized) return; st.finalized = true;
@@ -110,6 +118,7 @@ async function main() {
   const base = cfg.base || await G.defaultBase(repo);
   L.add('run_start', { runId, until: until ? new Date(until).toISOString() : null, budgetUsd: cfg.budget, base, claudeVersion: ver.stdout.trim(),
     dryRun: cfg.dryRun, reviewerPref: cfg.reviewer, codexAvailable: cfg.codexAvailable });
+  if (forGate.removed.length) L.add('env', { removed: forGate.removed }); // names only, never values
 
   const shouldStop = () => {
     if (st.aborted) return `signal:${st.aborted}`;
@@ -136,10 +145,10 @@ async function main() {
     if (!order.length) { st.stop = 'nothing-to-do'; console.log('No APPROVED features to run on', base); }
 
     const batch = order.length ? await prepareBatch({ cfg, repo, base, L }) : null;
-    const pluginDirs = [PLUGIN, ...cfg.pluginDirs];
-    if (cfg.autoPluginDirs) for (const d of existsSync(join(PLUGIN, '..')) ? readdirSync(join(PLUGIN, '..')) : [])
-      if (d.startsWith('ccs-') && resolve(PLUGIN, '..', d) !== PLUGIN && existsSync(join(PLUGIN, '..', d, '.claude-plugin/plugin.json'))) pluginDirs.push(resolve(PLUGIN, '..', d));
-    const settingsFile = writeRunSettings(repo, runDir);
+    const pluginDirs = await findPlugins(cfg, repo);
+    L.add('plugins', { loaded: pluginDirs.map(pluginName) });
+    console.log(`Plugins: ${pluginDirs.map(pluginName).join(', ')}`);
+    const settingsFile = writeRunSettings(override, runDir);
 
     const planned = [];
     for (const feature of order) {
@@ -215,13 +224,50 @@ function recordOutcome(repo, batch, feature, reason) {
   writeState(repo, batch.state);
 }
 
-// ------------------------------------------------------------------ settings
-function writeRunSettings(repo, runDir) {
-  const base = JSON.parse(readFileSync(join(PLUGIN, 'templates/run-settings.json'), 'utf8'));
-  const over = join(repo, '.claude/ccs-run.json'); // optional project extension: { "allow": [], "deny": [] }
-  if (existsSync(over)) {
-    try { const o = JSON.parse(readFileSync(over, 'utf8')); base.permissions.allow.push(...(o.allow || [])); base.permissions.deny.push(...(o.deny || [])); } catch { /* ignore bad file */ }
+// ------------------------------------------------------------------ lock
+function takeLock(repo) {
+  const file = join(repo, '.ccs', 'run.lock');
+  mkdirSync(dirname(file), { recursive: true });
+  for (let tries = 0; ; tries++) {
+    try { writeFileSync(file, String(process.pid), { flag: 'wx' }); break; } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      const pid = Number(rd(file));
+      let alive = false;
+      try { if (pid > 0) { process.kill(pid, 0); alive = true; } } catch (k) { alive = k.code === 'EPERM'; }
+      if (alive || tries > 0) { console.error(`another run is active (pid ${pid}); if it is not, delete ${file}`); process.exit(2); }
+      unlinkSync(file); // left behind by a run that was killed outright
+    }
   }
+  process.on('exit', () => { try { if (rd(file) === String(process.pid)) unlinkSync(file); } catch { /* gone */ } });
+}
+
+// ------------------------------------------------------------------ plugins
+const manifest = dir => join(dir, '.claude-plugin/plugin.json');
+const pluginName = dir => { try { return JSON.parse(readFileSync(manifest(dir), 'utf8')).name; } catch { return dir; } };
+
+// Core, any --plugin-dir, then the stack packs: from the sibling folders of a checkout, or from the marketplace install.
+async function findPlugins(cfg, repo) {
+  const dirs = [PLUGIN, ...cfg.pluginDirs];
+  if (!cfg.autoPluginDirs) return dirs;
+  const names = new Set(dirs.map(pluginName));
+  const add = d => { if (existsSync(manifest(d)) && !names.has(pluginName(d))) { names.add(pluginName(d)); dirs.push(d); } };
+  for (const d of readdirSync(join(PLUGIN, '..'))) if (d.startsWith('ccs-')) add(resolve(PLUGIN, '..', d));
+  const r = await run(cfg.claudeBin, ['plugin', 'list', '--json'], { cwd: repo, timeoutMs: 30000, graceMs: 1000 });
+  let list = []; try { list = JSON.parse(r.stdout); } catch { /* older CLI: pass --plugin-dir */ }
+  for (const p of Array.isArray(list) ? list : []) if (p.enabled && p.installPath && String(p.id).startsWith('ccs-')) add(p.installPath);
+  return dirs;
+}
+
+// ------------------------------------------------------------------ settings
+// Optional project extension, read from the main checkout: { "allow": [], "deny": [], "passEnv": [] }
+function readOverride(repo) {
+  let o = {}; try { o = JSON.parse(rd(join(repo, '.claude/ccs-run.json')) || '{}') || {}; } catch { /* ignore bad file */ }
+  return { allow: o.allow || [], deny: o.deny || [], passEnv: o.passEnv || [] };
+}
+
+function writeRunSettings(override, runDir) {
+  const base = JSON.parse(readFileSync(join(PLUGIN, 'templates/run-settings.json'), 'utf8'));
+  base.permissions.allow.push(...override.allow); base.permissions.deny.push(...override.deny);
   const f = join(runDir, 'settings.json'); writeFileSync(f, JSON.stringify(base, null, 2)); return f;
 }
 
@@ -388,7 +434,7 @@ async function runTask(ctx) {
 
     let taskArgs = `${feature} ${task.id}`;
     if (retryNote) { const rel = `.ccs/retry/${task.id}.md`; mkdirSync(join(wt, '.ccs/retry'), { recursive: true }); writeFileSync(join(wt, rel), retryNote); taskArgs += ` retry=${rel}`; }
-    const r = await run(cfg.claudeBin, claudeArgs({ cfg, prompt: stepPrompt('run-task', taskArgs), settingsFile, pluginDirs, budget: slice }), { cwd: wt, timeoutMs: cfg.taskTimeoutMin * 60e3, graceMs: 30000 });
+    const r = await run(cfg.claudeBin, claudeArgs({ cfg, prompt: stepPrompt('run-task', taskArgs), settingsFile, pluginDirs, budget: slice }), { cwd: wt, baseEnv: cfg.modelEnv, timeoutMs: cfg.taskTimeoutMin * 60e3, graceMs: 30000 });
     writeFileSync(join(logs, `${task.id}.attempt${attempt}.json`), r.stdout);
     if (r.stderr.trim()) writeFileSync(join(logs, `${task.id}.attempt${attempt}.err`), r.stderr);
 
@@ -433,7 +479,7 @@ async function runTask(ctx) {
 }
 
 // ------------------------------------------------------------------ deterministic gate
-async function runGate(wt, runDir, feature) {
+async function runGate(wt, runDir, feature, env) {
   const d = await run('bash', [join(PLUGIN, 'scripts/detect-verify.sh')], { cwd: wt, timeoutMs: 30000, graceMs: 1000 });
   const lines = d.stdout.split('\n').filter(l => l.includes('\t'));
   if (!lines.length) return { ok: false, rows: [{ dir: '.', kind: 'detect', exit: 'UNKNOWN' }] };
@@ -442,11 +488,18 @@ async function runGate(wt, runDir, feature) {
   for (const l of lines) {
     const [dir, , kind, cmd] = l.split('\t');
     if (!['test', 'typecheck', 'lint', 'suite'].includes(kind)) continue;
-    const r = await run('sh', ['-c', cmd], { cwd: join(wt, dir), timeoutMs: 15 * 60e3, graceMs: 5000 });
-    writeFileSync(join(runDir, 'logs', feature, `gate.${dir.replace(/\W/g, '_')}.${kind}.log`), r.stdout + '\n' + r.stderr);
+    const r = await run('sh', ['-c', cmd], { cwd: join(wt, dir), baseEnv: env, timeoutMs: 15 * 60e3, graceMs: 5000 });
+    writeFileSync(gateLog(runDir, feature, { dir, kind }), r.stdout + '\n' + r.stderr);
     rows.push({ dir, kind, exit: r.code });
   }
   return { ok: rows.length > 0 && rows.every(x => x.exit === 0), rows };
+}
+
+const gateLog = (runDir, feature, x) => join(runDir, 'logs', feature, `gate.${x.dir.replace(/\W/g, '_')}.${x.kind}.log`);
+function gateFindings(runDir, feature, gate) {
+  const failed = gate.rows.filter(x => x.exit !== 0);
+  return ['The final gate failed. Each item is CRITICAL: fix the cause so the command passes. Do not weaken, skip or delete a test.',
+    ...failed.map((x, i) => `## F-${i + 1} CRITICAL: ${x.kind} failed in \`${x.dir}\` (exit ${x.exit})\n\n\`\`\`\n${tail(rd(gateLog(runDir, feature, x)), 60)}\n\`\`\``)].join('\n\n');
 }
 
 // ------------------------------------------------------------------ re-runs
@@ -465,42 +518,54 @@ async function priorReview(wt, feature) {
 // ------------------------------------------------------------------ review -> fix -> batch
 async function finishFeature(ctx) {
   const { cfg, repo, base, batch, feature, wt, branch, L, st, runDir, unfinished, failedCount, stopWhy, settingsFile, pluginDirs } = ctx;
-  let gate = await runGate(wt, runDir, feature); L.add('gate', { feature, ok: gate.ok, rows: gate.rows });
+  let gate = await runGate(wt, runDir, feature, cfg.gateEnv); L.add('gate', { feature, ok: gate.ok, rows: gate.rows });
   let verdict = 'NONE';
   const prior = ctx.ranTasks ? null : await priorReview(wt, feature);
-  if (prior) {
+  const reused = prior && gate.ok; // an old verdict says nothing useful while the gate is red
+  if (reused) {
     verdict = prior.verdict;
     L.add('review', { feature, round: prior.round, reviewer: prior.reviewer, verdict, counts: prior.counts, costUsd: 0, artifact: prior.artifact, note: 'reused: nothing changed since the last review' });
   }
 
-  for (let round = 1; !prior && round <= cfg.reviewRounds + 1; round++) {
-    if (st.aborted) break;
-    if (st.spent >= cfg.budget - 0.5) { st.stop = st.stop || 'budget'; break; }
-    const rv = await reviewOnce({ wt, feature, base, round, runDir, cfg: { ...cfg, reviewBudget: Math.min(cfg.reviewBudget, cfg.budget - st.spent - 0.1) }, pluginRoot: PLUGIN });
-    st.spent += rv.costUsd; verdict = rv.verdict;
-    L.add('review', { feature, round, reviewer: rv.reviewer, verdict: rv.verdict, counts: rv.counts, costUsd: rv.costUsd, artifact: rv.artifact, note: rv.note });
-    await G.git(wt, ['add', `specs/${feature}/review`]); await G.git(wt, ['commit', '-q', '-m', `docs(review): independent review round ${round} (${rv.reviewer})`]);
-    if (rv.verdict === 'APPROVED' || round > cfg.reviewRounds) break;
-    if (!rv.counts.CRITICAL && !rv.counts.HIGH && rv.verdict !== 'UNPARSEABLE') break; // only MEDIUM/LOW: leave out with findings, do not churn
-    if (rv.verdict === 'UNPARSEABLE') break;
+  // gate red -> fix; gate green -> review; review asks for changes -> fix. At most --review-rounds fixes in all.
+  for (let fixes = 0, round = 1; !reused && !st.aborted;) {
+    let findings, cause;
+    if (!gate.ok) {
+      if (!gate.rows.some(x => Number.isInteger(x.exit) && x.exit !== 0)) break; // no check to run: nothing a fix session can repair
+      cause = 'gate'; findings = gateFindings(runDir, feature, gate);
+    } else {
+      if (st.spent >= cfg.budget - 0.5) { st.stop = st.stop || 'budget'; break; }
+      const rv = await reviewOnce({ wt, feature, base, round, runDir, cfg: { ...cfg, reviewBudget: Math.min(cfg.reviewBudget, cfg.budget - st.spent - 0.1) }, pluginRoot: PLUGIN });
+      st.spent += rv.costUsd; verdict = rv.verdict;
+      L.add('review', { feature, round, reviewer: rv.reviewer, verdict: rv.verdict, counts: rv.counts, costUsd: rv.costUsd, artifact: rv.artifact, note: rv.note });
+      await G.git(wt, ['add', `specs/${feature}/review`]); await G.git(wt, ['commit', '-q', '-m', `docs(review): independent review round ${round} (${rv.reviewer})`]);
+      round++;
+      if (rv.verdict === 'APPROVED' || rv.verdict === 'UNPARSEABLE') break;
+      if (!rv.counts.CRITICAL && !rv.counts.HIGH) break; // only MEDIUM/LOW: leave out with findings, do not churn
+      cause = 'review'; findings = rv.text;
+    }
+    if (fixes >= cfg.reviewRounds) break;
+    const slice = Math.min(cfg.taskBudget, cfg.budget - st.spent - 0.1); if (slice < 0.5) { st.stop = st.stop || 'budget'; break; }
 
     // fix in a FRESH session that sees only the findings
-    const rel = `.ccs/review/findings-round${round}.md`; mkdirSync(join(wt, '.ccs/review'), { recursive: true });
-    writeFileSync(join(wt, rel), `# Findings to fix (round ${round})\n\n${rv.text}\n`);
-    const slice = Math.min(cfg.taskBudget, cfg.budget - st.spent - 0.1); if (slice < 0.5) { st.stop = st.stop || 'budget'; break; }
+    fixes++;
+    const rel = `.ccs/review/findings-round${fixes}.md`; mkdirSync(join(wt, '.ccs/review'), { recursive: true });
+    writeFileSync(join(wt, rel), `# Findings to fix (round ${fixes})\n\n${findings}\n`);
     const preHead = await G.head(wt);
-    const r = await run(cfg.claudeBin, claudeArgs({ cfg, prompt: stepPrompt('run-fix', `${feature} findings=${rel}`), settingsFile, pluginDirs, budget: slice }), { cwd: wt, timeoutMs: cfg.taskTimeoutMin * 60e3, graceMs: 30000 });
+    const r = await run(cfg.claudeBin, claudeArgs({ cfg, prompt: stepPrompt('run-fix', `${feature} findings=${rel}`), settingsFile, pluginDirs, budget: slice }), { cwd: wt, baseEnv: cfg.modelEnv, timeoutMs: cfg.taskTimeoutMin * 60e3, graceMs: 30000 });
     let cost = 0; try { cost = Number(JSON.parse(r.stdout).total_cost_usd) || 0; } catch { /* */ }
-    st.spent += cost; L.add('fix', { feature, round, costUsd: cost, exitCode: r.code });
-    writeFileSync(join(runDir, 'logs', feature, `fix-r${round}.json`), r.stdout);
+    st.spent += cost; L.add('fix', { feature, round: fixes, cause, costUsd: cost, exitCode: r.code });
+    mkdirSync(join(runDir, 'logs', feature), { recursive: true });
+    writeFileSync(join(runDir, 'logs', feature, `fix-r${fixes}.json`), r.stdout);
     if ((await G.dirtyFiles(wt)).length) await G.resetHard(wt, preHead);
-    gate = await runGate(wt, runDir, feature); L.add('gate', { feature, ok: gate.ok, rows: gate.rows });
+    verdict = 'NONE'; // the code changed (or the gate is still red): an earlier verdict no longer covers it
+    gate = await runGate(wt, runDir, feature, cfg.gateEnv); L.add('gate', { feature, ok: gate.ok, rows: gate.rows });
   }
 
   const reasons = [];
   if (failedCount) reasons.push(`${failedCount} task(s) failed or blocked`);
   else if (unfinished) reasons.push(`${unfinished} task(s) not finished`);
-  if (verdict !== 'APPROVED') reasons.push(`independent review: ${verdict}`);
+  if (verdict !== 'APPROVED') reasons.push(`independent review: ${verdict === 'NONE' && !gate.ok ? 'not run (gate not green)' : verdict}`);
   if (!gate.ok) reasons.push('final gate not green');
   if (reasons.length && stopWhy) reasons.push(`run stopped: ${stopWhy}`);
 

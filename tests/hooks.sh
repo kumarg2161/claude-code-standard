@@ -39,7 +39,18 @@ bash_cmd 'psql -c \"DROP TABLE users\"' 2
 edit_path '/proj/.env' 2
 edit_path '/home/u/.ssh/id_rsa' 2
 
+bash_cmd 'pnpm prisma migrate reset --force' 2
+bash_cmd 'pnpm --filter api prisma migrate reset --force' 2
+bash_cmd 'pnpm exec prisma db push --accept-data-loss' 2
+bash_cmd 'DATABASE_URL=x npx prisma db push' 2
+bash_cmd './node_modules/.bin/prisma migrate reset' 2
+bash_cmd 'pnpm drizzle-kit push' 2
+
 # --- must not block (exit 0)
+bash_cmd 'pnpm prisma generate' 0
+bash_cmd 'pnpm prisma migrate dev --name add_users' 0
+bash_cmd 'grep -r \"prisma migrate reset\" docs' 0
+bash_cmd 'git commit -m \"docs: explain prisma db push\"' 0
 bash_cmd 'ls -la' 0
 bash_cmd 'pnpm test' 0
 bash_cmd 'git status' 0
@@ -64,6 +75,46 @@ gate 2 'FAIL verdict'
 printf 'VERDICT: PASS\n' > "$REPO/$T/04-verification.md"
 gate 0 'PASS verdict'
 rm -rf "$REPO"
+
+# --- secret scanner. Secrets are assembled at run time so this file does not trip the scanner itself.
+REPO=$(mktemp -d "${TMPDIR:-/tmp}/ccs-scan-test.XXXXXX")
+git -C "$REPO" init -q; git -C "$REPO" config user.email t@t; git -C "$REPO" config user.name t
+Q="'"
+AWS="AKIA""ABCDEFGHIJKLMNOP"
+PW="correct-horse""-battery"
+scan() { # $1=expected-exit $2=file $3=content $4=label
+  local out code
+  mkdir -p "$REPO/$(dirname "$2")"; printf '%s\n' "$3" > "$REPO/$2"; git -C "$REPO" add -A
+  out=$(cd "$REPO" && /bin/bash "$HOOKS/scan-secrets.sh" staged 2>&1); code=$?
+  if [ "$code" = "$1" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf 'FAIL  scan: %-40s expected exit %s, got %s\n      %s\n' "$4" "$1" "$code" "$out"; fi
+  git -C "$REPO" rm -rqf --cached . >/dev/null 2>&1; rm -f "$REPO/$2"
+}
+scan 0 src/a.ts '  passwordHash: user.passwordHash,' 'property access is not a secret'
+scan 0 src/a.ts '  apiKey: config.stripeApiKey,' 'config reference is not a secret'
+scan 0 src/a.ts 'const password = await hashPassword(input)' 'call is not a secret'
+scan 0 src/a.tsx 'import x from "./task-management-dashboard-view"' 'sk- inside a word'
+scan 1 src/a.ts "  password: ${Q}${PW}${Q}," 'quoted password'
+scan 1 .env.production "DB_PASSWORD=${PW}" 'unquoted password in a config file'
+scan 1 src/a.ts "const id = ${Q}${AWS}${Q}" 'AWS key'
+scan 1 src/a.ts "const k = ${Q}sk-""abcdefghijklmnopqrstuvwx${Q}" 'OpenAI-style key'
+
+printf "const password = '%s'\n" "$PW" > "$REPO/old.ts"; git -C "$REPO" add -A; git -C "$REPO" commit -qm old
+printf 'const other = 1\n' >> "$REPO/old.ts"; git -C "$REPO" add -A
+(cd "$REPO" && /bin/bash "$HOOKS/scan-secrets.sh" staged >/dev/null 2>&1); code=$?
+if [ "$code" = 0 ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo 'FAIL  scan: an existing line must not block a later commit'; fi
+printf 'const token = "%s"\n' "$AWS" >> "$REPO/old.ts"; git -C "$REPO" add -A
+out=$(cd "$REPO" && /bin/bash "$HOOKS/scan-secrets.sh" staged 2>&1)
+if printf '%s' "$out" | grep -q 'old.ts:3 '; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf 'FAIL  scan: finding must report the file line, got %s\n' "$out"; fi
+rm -rf "$REPO"
+
+# --- feature numbers take what is already on the remote into account
+UP=$(mktemp -d "${TMPDIR:-/tmp}/ccs-num-up.XXXXXX"); DOWN=$(mktemp -d "${TMPDIR:-/tmp}/ccs-num.XXXXXX")
+git -C "$UP" init -q -b main; git -C "$UP" config user.email t@t; git -C "$UP" config user.name t
+mkdir -p "$UP/specs/007-theirs"; echo x > "$UP/specs/007-theirs/spec.md"; git -C "$UP" add -A; git -C "$UP" commit -qm s
+git clone -q "$UP" "$DOWN/repo"; rm -rf "$DOWN/repo/specs"
+out=$(/bin/bash "$ROOT/plugins/ccs-core/scripts/next-feature.sh" "$DOWN/repo")
+if [ "$out" = 008 ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL  next-feature: expected 008 from the remote's specs, got $out"; fi
+rm -rf "$UP" "$DOWN"
 
 rm -f "$CLAUDE_HOOK_LOG"
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

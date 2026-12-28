@@ -28,7 +28,7 @@ Each task must leave the whole suite green and be independently committable.
 
 - [ ] T001 [setup] [shared] Scaffold workspace packages and scripts
       AC: AC-1.1 `pnpm -r typecheck` exits 0 | check: pnpm -r typecheck
-      deps: none        autonomy: auto
+      deps: none        autonomy: human (reason: installs dependencies, which unattended runs cannot do)
 
 ## Phase 2: Foundational (blocks every user story)
 

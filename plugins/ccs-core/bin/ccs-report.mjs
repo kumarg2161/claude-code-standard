@@ -2,6 +2,7 @@
 // Render the HTML status report for a run.
 //   node ccs-report.mjs [--run <runId>|--ledger <path>] [--repo <root>] [--out <dir>]
 // Defaults: latest run under <repo>/.ccs/runs, output <repo>/ccs-reports/<runId>.html + latest.html
+import { isMain } from './lib/proc.mjs';
 import { writeFileSync, mkdirSync, readdirSync, existsSync, copyFileSync } from 'node:fs';
 import { join, resolve, basename, dirname } from 'node:path';
 import { readLedger } from './lib/ledger.mjs';
@@ -17,7 +18,7 @@ export function writeReport({ ledgerPath, outDir }) {
   return file;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const a = process.argv.slice(2);
   const opt = n => { const i = a.indexOf(n); return i >= 0 ? a[i + 1] : null; };
   const repo = resolve(opt('--repo') || process.cwd());

@@ -19,7 +19,7 @@ approved spec (committed on base)
                                                       -> change-reviewer -> change-verifier -> commit)
             runner reads: 04-verification.md VERDICT, git log, exit code. Not the model's summary.
             FAIL -> reset tree, fresh session with the failure evidence, max 3 attempts
-       └─ final gate: runner executes the repo's test/typecheck/lint commands itself
+       └─ final gate: runner executes the repo's test/typecheck/lint commands itself; red -> fresh fix session
        └─ independent review: fresh session (or Codex) sees spec + plan + contracts + diff only
        └─ CHANGES-REQUIRED with CRITICAL/HIGH -> fresh fix session -> gate -> new review (max 2 rounds)
        └─ clean -> fast-forward the batch.  Not clean -> left out, branch kept, reason recorded
@@ -59,6 +59,10 @@ later, with you present: /ccs-core:ccs -> summary -> you confirm -> ccs-pr.mjs p
 | No installs, no `npx`/`dlx`, no `curl`/`wget`, no cloud/docker/eas | Harness deny list; the Bash guard also asks on `npx` | A new dependency is a human decision. The runner installs from the lockfile itself, once. |
 | Hooks stay on | Runner never passes `--bare` (bare skips hooks) | Tested: no call carries `--bare`. Plugin hooks: Bash guard, sensitive-file guard, secret scan on commit and on Stop, verification gate. |
 | Bash guard works on macOS | Fixed: it used bash-4 syntax and **failed open on bash 3.2** | `tests/hooks.sh` runs under `/bin/bash` and asserts exit 2 on dangerous commands. |
+| Database and cloud variables do not reach sessions or gate commands | Runner (`bin/lib/env.mjs`) | `DATABASE_*`, `PG*`, `REDIS_*`, `MONGO*`, `AWS_*`, `GOOGLE_*`, `AZURE_*`, `GH_TOKEN` and similar. If a test needs one, list its name in `.claude/ccs-run.json` under `passEnv`. The variables of your model provider (Bedrock, Vertex, Foundry) are kept for sessions. Dependency install keeps your full environment. Tested. |
+| Destructive Prisma and Drizzle commands | Bash guard | `prisma migrate reset`, `prisma db push`, `drizzle-kit push/drop`. A `package.json` script that wraps one is **not** seen. Tested. |
+| One run at a time per repository | Runner (`.ccs/run.lock`) | A lock left by a killed run is taken over. Tested. |
+| A red gate is repaired or reported | Runner | The failing output goes to a fresh fix session before any review, within `--review-rounds`. Tested. |
 | Unattended permissions are not widened by your personal settings | Runner passes `--setting-sources project,local` | Add `--user-settings` to opt back in. Deny rules beat allow rules from any source regardless. |
 | Fresh context per task, per fix, per review | Runner (new `claude -p`, no `--resume`/`--continue`) | Tested. Reviews also pass `--no-session-persistence`. |
 | Reviewer never sees implementer notes | Runner: prompt excludes `specs/*/tasks/**`, review session denies `Read(**/specs/**/tasks/**)` | Deny rules on Read are best-effort for Grep/Glob. The prompt also forbids it. |
@@ -93,6 +97,9 @@ unattended; those checks are `MANUAL` and show up under "Not proven" in the repo
 - **Codex review is untested** on the machine this was built on (Codex was not installed). It is
   attempted only when `codex` is on PATH and always falls back to a fresh Claude session; the
   report names the reviewer that actually produced the verdict.
-- **`--setting-sources project,local`** also means stack packs installed from a marketplace are not
-  loaded unless passed with `--plugin-dir`. In this repo layout the runner finds sibling `ccs-*`
-  directories automatically.
+- **`--setting-sources project,local`** skips your user settings, so the runner passes each plugin with `--plugin-dir`:
+  sibling `ccs-*` folders of a checkout, and enabled `ccs-*` plugins from `claude plugin list --json`. The run prints
+  what it loaded and records it in the ledger.
+- **Credential files are still readable.** Database and cloud *variables* are removed from the environment, but code run by
+  an agent can read files your user can read, such as `~/.aws/credentials`. Do not run unattended on a machine or account
+  that holds production access.
