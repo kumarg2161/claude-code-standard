@@ -68,6 +68,16 @@ has '^(env|printenv|set)([[:space:]]|$)' "$LC" && has '(secret|token|key|pass|cr
 SECRET_PATHS='(\.ssh/|\.aws/|\.gnupg/|\.kube/|\.docker/config|\.npmrc|\.netrc|\.pypirc|/secrets?/|\.env($|[^a-z])|\.pem($|[^a-z])|\.p12($|[^a-z])|\.pfx($|[^a-z])|credentials|terraform\.tfstate|id_rsa|id_ed25519|id_ecdsa|keystore|mnemonic|seed[-_.]?phrase)'
 READERS='^(cat|bat|less|more|head|tail|strings|xxd|od|hexdump|base64|nl|awk|sed|cp|scp|rsync|tar|zip|openssl)([[:space:]]|$)'
 
+# $1 = scanner mode, $2 = what was scanned, rest = arguments for history mode.
+scan_or_deny() {
+  local mode="$1" what="$2" out
+  shift 2
+  local scan="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/hooks/scan-secrets.sh"
+  [ -x "$scan" ] || return 0
+  out=$("$scan" "$mode" "$@" 2>&1) && return 0
+  deny "Potential secret in $what (if a line is a false positive, add 'pragma: allowlist secret' to it):${out:+ $out}"
+}
+
 # --------------------------------------------------------------- per segment
 SEGMENTS=$(printf '%s' "$COMMAND" | sed -E 's/(\&\&|\|\||;|\|)/\n/g')
 
@@ -170,13 +180,22 @@ while IFS= read -r RAW; do
   fi
 
   # ---- secret scan before a commit is created (the actual moment of risk)
-  if has '^git[[:space:]]+commit' "$s"; then
-    scan="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/hooks/scan-secrets.sh"
-    if [ -x "$scan" ]; then
-      if out=$("$scan" staged 2>&1); then :; else
-        deny "Potential secret in staged changes (if a line is a false positive, add 'pragma: allowlist secret' to it):${out:+ $out}"
-      fi
-    fi
+  # This hook runs before the command does, so a command that also stages is judged on everything it could take.
+  if has '^git[[:space:]]+commit([[:space:]]|$)' "$s"; then
+    mode=staged
+    has '(^|[;&|])[[:space:]]*git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+(add|stage)([[:space:]]|$)' "$LC" && mode=pending
+    # Without quoted text and option values, what is left is flags and paths.
+    bare=$(printf '%s' "$seg" | sed -E "s/\"[^\"]*\"//g; s/'[^']*'//g; s/^git[[:space:]]+commit//; s/(^|[[:space:]])(-[a-zA-Z]*[mFCc]|--message|--file|--author|--date)([[:space:]]+|=)[^[:space:]-][^[:space:]]*/ \2 /g")
+    printf '%s' "$bare" | grep -qE '(^|[[:space:]])(-[a-zA-Z]*a[a-zA-Z]*|--all)([[:space:]=]|$)' && mode=pending
+    printf '%s' "$bare" | grep -qE '(^|[[:space:]])[^-[:space:]<>&0-9][^[:space:]]*' && mode=pending
+    scan_or_deny "$mode" "what this commit would take"
+  fi
+
+  if has '^git[[:space:]]+push([[:space:]]|$)' "$s" && git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    refs=HEAD
+    for w in $seg; do git show-ref -q --verify "refs/heads/$w" 2>/dev/null && refs="$refs $w"; done
+    # shellcheck disable=SC2086
+    scan_or_deny history "commits not yet on a remote" $refs --not --remotes
   fi
 done <<<"$SEGMENTS"
 

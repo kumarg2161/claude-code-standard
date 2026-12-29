@@ -21,8 +21,8 @@ const SCAN = resolve(dirname(fileURLToPath(import.meta.url)), '../hooks/scan-sec
 // Files that can execute, or steer an agent, merely by being pushed or checked out.
 const SENSITIVE = /(^|\/)(\.github|\.claude|\.husky|\.vscode|\.devcontainer)\/|(^|\/)(\.mcp\.json|\.npmrc|\.yarnrc\.yml|\.pnpmfile\.cjs|CLAUDE\.md|AGENTS\.md|lefthook\.yml|\.gitmodules)$/;
 
-async function sensitive(repo, base, branch) {
-  const r = await G.git(repo, ['-c', 'core.quotePath=false', 'log', '--format=', '--name-only', '--no-renames', `${base}..${branch}`]);
+async function sensitive(repo, range, branch) {
+  const r = await G.git(repo, ['-c', 'core.quotePath=false', 'log', '--format=', '--name-only', '--no-renames', range]);
   if (r.code !== 0) die(`could not list what ${branch} changes: ${tail(r.stderr, 3)}`);
   // .claude/verify.json and ccs-run.json are the toolkit's own, and the gate already holds changes to the first.
   return [...new Set(r.stdout.split('\n').filter(f => SENSITIVE.test(f)))].sort();
@@ -69,20 +69,33 @@ async function main() {
   if (!waiting.length) { console.log('No batch is waiting for a PR.'); return; }
   const { branch, base } = state;
   if (!branch.startsWith('ccs/batch-') || branch === base) die(`refusing to push ${branch}: only ccs/batch-* branches`);
+  const summary = a.includes('--summary');
+  // Everything the push would add to GitHub is judged against what is on GitHub, not against the local base:
+  // approved specs and setup commits sit there unpushed and travel with the PR.
+  const hasOrigin = !!await G.gitOut(repo, ['remote', 'get-url', 'origin']);
+  if (!summary) {
+    if (!hasOrigin) die('no "origin" remote to push to');
+    const f = await G.git(repo, ['fetch', '-q', 'origin', base], { timeoutMs: 180000 });
+    if (f.code !== 0) die(`not pushed: could not fetch ${base} from origin, so what would be pushed cannot be checked: ${tail(f.stderr, 3)}`);
+  }
+  const upstream = await G.gitOut(repo, ['rev-parse', '-q', '--verify', `refs/remotes/origin/${base}`]) ? `origin/${base}` : base;
+  const range = `${upstream}..${branch}`;
+  const local = upstream === base ? [] : (await G.gitOut(repo, ['log', '--format=%h %s', `${upstream}..${base}`]) || '').split('\n').filter(Boolean);
   const described = await describe(repo, state, waiting);
   const { title } = described;
-  const risky = await sensitive(repo, base, branch);
-  const body = risky.length ? `${described.body}\n\n## Check these first\n\nFiles that can run or steer tools by themselves:\n${risky.map(f => `- \`${f}\``).join('\n')}` : described.body;
-  if (a.includes('--summary')) { console.log(`Batch ${branch} -> ${base}\nTitle: ${title}\n\n${body}`); return; }
+  const risky = await sensitive(repo, range, branch);
+  const body = [described.body,
+    local.length ? `## Also in this PR\n\nCommits on your local \`${base}\` that are not on GitHub yet:\n${local.slice(0, 30).map(l => `- ${quiet(l)}`).join('\n')}` : null,
+    risky.length ? `## Check these first\n\nFiles that can run or steer tools by themselves:\n${risky.map(f => `- \`${f}\``).join('\n')}` : null].filter(Boolean).join('\n\n');
+  if (summary) { console.log(`Batch ${branch} -> ${base}\nTitle: ${title}\n\n${body}`); return; }
 
-  const scan = await run('bash', [SCAN, 'history', `${base}..${branch}`], { cwd: repo, timeoutMs: 120000, graceMs: 1000 });
-  if (scan.code !== 0) die(`not pushed: possible secrets in the commits of ${branch}\n${scan.stdout || scan.stderr}\nRemove them from history, or add 'pragma: allowlist secret' to a false positive.`);
+  const scan = await run('bash', [SCAN, 'history', range], { cwd: repo, timeoutMs: 120000, graceMs: 1000 });
+  if (scan.code !== 0) die(`not pushed: possible secrets in the commits that would be pushed with ${branch}\n${scan.stdout || scan.stderr}\nRemove them from history, or add 'pragma: allowlist secret' to a false positive.`);
   if (described.partial.length && !a.includes('--accept-partial'))
     die(`not pushed: the batch holds work the run did not accept:\n  ${described.partial.join('\n  ')}\nFinish it with another run, or check the commits and run again with --accept-partial.`);
   if (risky.length && !a.includes('--accept-sensitive'))
-    die(`not pushed: ${branch} changes files that can run by themselves:\n  ${risky.join('\n  ')}\nRead them (git diff ${base}...${branch}), then run again with --accept-sensitive.`);
+    die(`not pushed: ${branch} changes files that can run by themselves:\n  ${risky.join('\n  ')}\nRead them (git diff ${upstream}...${branch}), then run again with --accept-sensitive.`);
 
-  if (!await G.gitOut(repo, ['remote', 'get-url', 'origin'])) die('no "origin" remote to push to');
   const bodyFile = join(repo, '.ccs', 'batch-pr-body.md'); writeFileSync(bodyFile, body);
   const gh = args => run('gh', args, { cwd: repo, timeoutMs: 60000, graceMs: 1000 });
   const list = await gh(['pr', 'list', '--head', branch, '--state', 'all', '--json', 'url,state,headRefOid']);
