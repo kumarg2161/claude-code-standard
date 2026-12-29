@@ -165,7 +165,7 @@ test('installed dependencies are never taken for components', () => {
 
 test('an account limit stops the run at once and fails no task', async () => {
   const d = solo();
-  const { done, logs } = run(d, 'r1', { FAKE_BEHAVIOR: JSON.stringify({ T001: ['limit'] }) }); assert.equal((await done).code, 0);
+  const { done, logs } = run(d, 'r1', { FAKE_BEHAVIOR: JSON.stringify({ T001: ['limit'] }) }); assert.equal((await done).code, 1); // nothing was done: a schedule must notice
   assert.equal(ledgerOf(d).find(x => x.ev === 'stop').reason, 'account');
   assert.equal(callsOf(logs.claude).length, 1);
   assert.equal(feature(d, '001-demo').tasks[0].status, 'NOT-STARTED');
@@ -373,4 +373,50 @@ test('findings are not called open once code changed after the review', async ()
   assert.match(summary(), /Open review findings:/);
   const wt = join(d, '.ccs/worktrees/batch'); writeFileSync(join(wt, 'src/later.js'), 'x\n'); commitAll(wt, 'fix: feedback');
   assert.match(summary(), /code changed after it/); assert.doesNotMatch(summary(), /Open review findings:/);
+});
+
+test('drop refuses a feature others depend on, an unclear number, and keeps commits that are not its own', async () => {
+  const d = twoFeatures();
+  const spec = join(d, 'specs/002-next/spec.md');
+  writeFileSync(spec, `${readFileSync(spec, 'utf8')}- **Depends on:** 001\n`); commitAll(d, 'depends');
+  assert.equal((await run(d, 'r1').done).code, 0);
+  const blocked = drop(d, '001'); assert.notEqual(blocked.status, 0); assert.match(blocked.stderr, /002-next depend/);
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'src/T001.txt'));
+  const wt = join(d, '.ccs/worktrees/batch'); writeFileSync(join(wt, 'colleague.md'), 'x\n'); commitAll(wt, 'colleague');
+  const r = drop(d, '002-next'); assert.equal(r.status, 0, r.stderr);
+  assert.match(execFileSync('node', [PR, '--repo', d, '--summary'], { encoding: 'utf8' }), /removed from this batch[\s\S]*not re-tested/);
+  const last = drop(d, '001'); assert.equal(last.status, 0, last.stderr);
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'colleague.md')); assert.ok(!inBranch(d, 'ccs/batch-r1', 'src/T001.txt'));
+  mkdirSync(join(d, 'specs/001-zeta')); writeFileSync(join(d, 'specs/001-zeta/spec.md'), '# Feature Spec: Z\n- **Status:** DRAFT\n'); commitAll(d, 'twin');
+  assert.match(drop(d, '001').stderr, /give the full folder name/);
+});
+
+test('a prepare step broken by a MEDIUM fix restores the approved version', async () => {
+  const d = solo(); mkdirSync(join(d, '.claude'), { recursive: true });
+  writeFileSync(join(d, '.claude/ccs-run.json'), JSON.stringify({ prepare: 'test ! -f src/fixed.txt' })); commitAll(d, 'prepare');
+  const r = runner(d, ['--budget-usd', '20', '--run-id', 'r1'], { FAKE_REVIEW: '["medium"]' }); assert.equal((await r.done).code, 0);
+  const f = feature(d, '001-demo');
+  assert.equal(f.status, 'IN-BATCH', f.reason); assert.match(f.mediumFix.reason, /broke the checks/);
+  assert.ok(!inBranch(d, 'ccs/batch-r1', 'src/fixed.txt'));
+});
+
+test('a run where nothing could be done exits non-zero', async () => {
+  const d = solo(); mkdirSync(join(d, '.claude'), { recursive: true });
+  writeFileSync(join(d, '.claude/ccs-run.json'), JSON.stringify({ prepare: 'false' })); commitAll(d, 'bad prepare');
+  assert.equal((await run(d, 'r1').done).code, 1);
+  assert.equal((await run(solo(), 'r1', { FAKE_BEHAVIOR: '{"T001":["limit"]}' }).done).code, 1);
+});
+
+test('ordinary code is not taken for a focused test', async () => {
+  const d = solo(); const base = g(d, 'rev-parse', 'HEAD');
+  mkdirSync(join(d, 'tests')); writeFileSync(join(d, 'tests/test_model.py'), 'model.fit(X, y)\n'); commitAll(d, 'py');
+  assert.deepEqual(await testSettingChanges(d, base, await changedFiles(d, base)), []);
+});
+
+test('a project Dockerfile must live where a change to it is held for a person', () => {
+  const d = solo(); mkdirSync(join(d, '.claude'), { recursive: true }); mkdirSync(join(d, 'docker'));
+  writeFileSync(join(d, 'docker/Dockerfile'), 'FROM x\n');
+  writeFileSync(join(d, '.claude/ccs-run.json'), JSON.stringify({ container: { dockerfile: 'docker/Dockerfile' } }));
+  const r = spawnSync('node', ['-e', `import('${join(root, 'plugins/ccs-core/bin/ccs-contain.mjs')}').then(m => m.projectSettings(process.argv[1]))`, d], { encoding: 'utf8' });
+  assert.match(r.stderr, /under \.claude/);
 });

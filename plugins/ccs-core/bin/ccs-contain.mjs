@@ -5,7 +5,7 @@
 // Needs Docker and ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`). Branches come back to this
 // repository; nothing is pushed.
 import { spawn, execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, rmSync, lstatSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, rmSync, lstatSync, readdirSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -49,6 +49,10 @@ export function dockerArgs({ name, network, image, plugins, io, env, user }) {
     image, 'node', '/opt/ccs/plugins/ccs-core/container/entry.mjs'];
 }
 
+// Name and content of everything a build could COPY.
+const filesUnder = dir => readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
+  .flatMap(e => (e.isDirectory() ? filesUnder(join(dir, e.name)) : e.isFile() ? [`${join(dir, e.name)}\0${readFileSync(join(dir, e.name), 'base64')}`] : []));
+
 // .claude/ccs-run.json, as far as the host needs it. Values that reach docker are checked.
 export function projectSettings(repo) {
   let o = {};
@@ -57,7 +61,8 @@ export function projectSettings(repo) {
   const node = o.container?.node == null ? null : String(o.container.node);
   if (node && !/^\d+(\.\d+){0,2}$/.test(node)) die(`container.node must be a version number, such as "24"`);
   const dockerfile = o.container?.dockerfile || null;
-  if (dockerfile && (!resolve(repo, dockerfile).startsWith(`${repo}/`) || !existsSync(join(repo, dockerfile)))) die(`container.dockerfile must name a file inside the repository`);
+  // Under .claude/ a change to it is held for a person before it is pushed; it is built here, with open network.
+  if (dockerfile && (!resolve(repo, dockerfile).startsWith(`${resolve(repo, '.claude')}/`) || !existsSync(join(repo, dockerfile)))) die(`container.dockerfile must name a file under .claude/`);
   const egress = [o.egress || []].flat().map(String);
   const bad = egress.find(h => !/^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(h));
   if (bad) die(`not a host name in "egress": ${bad}`);
@@ -93,7 +98,7 @@ async function main() {
 
   const base = c.base || await G.defaultBase(repo);
   if (!base || !(await G.branchExists(repo, base))) die(`base branch not found (${base}); pass --base`);
-  if (!c.dryRun) {
+  if (!c.dryRun && !c.args.includes('--new-batch')) {
     const s = await syncBatch(repo);
     if (s.message) console.log(s.message);
     if (!s.ok && !s.offline) die(s.message);
@@ -115,9 +120,10 @@ async function main() {
   const nodeArgs = settings.node ? [`NODE_VERSION=${settings.node}`] : [];
   // A changed Dockerfile or Node version builds a new image.
   let image = await build(`ccs-runner:${version}-${hash(recipe, ...nodeArgs)}`, join(PLUGIN, 'container/Dockerfile'), join(PLUGIN, 'container'), nodeArgs);
+  const base_image = image; // the proxy enforces the host list, so it never runs on anything the project built
   if (settings.dockerfile) { // a project's own tools, built on top: `ARG CCS_BASE` then `FROM ${CCS_BASE}`
     const file = join(repo, settings.dockerfile);
-    image = await build(`ccs-project:${hash(image, readFileSync(file, 'utf8'))}`, file, dirname(file), [`CCS_BASE=${image}`]);
+    image = await build(`ccs-project:${hash(image, ...filesUnder(dirname(file)))}`, file, dirname(file), [`CCS_BASE=${image}`]);
   }
 
   await run('bash', [join(PLUGIN, 'scripts/ensure-ignored.sh')], { cwd: repo, timeoutMs: 15000 });
@@ -159,8 +165,8 @@ async function main() {
       console.log('This Docker is too old to isolate the network from the host: services listening on the host may be reachable.');
       await must('network', 'create', '--internal', network);
     }
-    await must('run', '-d', '--name', proxy, '--cap-drop', 'ALL', '-e', `CCS_ALLOW_HOSTS=${[...HOSTS, ...c.egress].join(',')}`,
-      '-v', `${PLUGIN}:/opt/ccs/plugins/ccs-core:ro`, image, 'node', '/opt/ccs/plugins/ccs-core/container/proxy.mjs');
+    await must('run', '-d', '--name', proxy, '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '-e', `CCS_ALLOW_HOSTS=${[...HOSTS, ...c.egress].join(',')}`,
+      '-v', `${PLUGIN}:/opt/ccs/plugins/ccs-core:ro`, base_image, 'node', '/opt/ccs/plugins/ccs-core/container/proxy.mjs');
     await must('network', 'connect', '--alias', 'ccs-proxy', network, proxy);
     console.log(`Contained run ${runId}; network limited to ${[...HOSTS, ...c.egress].join(', ')}`);
     const child = spawn('docker', dockerArgs({ name, network, image, plugins, io, env, user: `${uid}:${gid}` }), { stdio: 'inherit' });
@@ -189,7 +195,7 @@ async function handBack(repo, runId, secrets = []) {
     try {
       const { updated, kept, backups, held } = await importBranches(repo, bundleFile, new Map(host.sent), runId, secrets);
       if (updated.length) console.log(`Branches updated: ${updated.join(', ')}`);
-      notApplied = kept;
+      notApplied = [...kept, ...held.map(h => ({ ...h, secret: true }))];
       for (const k of kept) console.log(`Kept your ${k.branch} (changed or checked out here); the run's version is ${k.incoming}`);
       for (const k of backups) console.log(`${k.branch} was rewritten by the run; its previous tip is ${k.backup}`);
       for (const k of held) console.log(`NOT imported: ${k.branch} contains your model credential. Rotate it now. The commits are at ${k.incoming}; do not push them.`);

@@ -88,7 +88,8 @@ A project sets what it needs in `.claude/ccs-run.json`, committed so the whole t
 ```
 
 `prepare` runs after the dependency install and before each gate; what it writes must be git-ignored. A project
-Dockerfile starts with `ARG CCS_BASE` and `FROM ${CCS_BASE}`. There is no database in the container.
+Dockerfile lives under `.claude/`, so a change to it is held for a person, and starts with `ARG CCS_BASE` and
+`FROM ${CCS_BASE}`. The network proxy never runs on it. There is no database in the container.
 
 1. Approved specs are read from the base branch. A batch branch, `ccs/batch-<run-id>`, is cut from it.
 2. Features run one at a time, dependencies first. Each gets a `ccs/NNN-slug` branch and worktree cut from the batch, so it
@@ -172,7 +173,7 @@ per-task status/attempts/verdict/time/cost/commit, error excerpts, what is unpro
 
 ## Status: what is verified and what is not
 
-**Verified (automated, in `tests/`):** 95 node tests and 79 hook cases (`node --test tests/*.test.mjs`,
+**Verified (automated, in `tests/`):** 100 node tests and 93 hook cases (`node --test tests/*.test.mjs`,
 `/bin/bash tests/hooks.sh`), with a fake `claude`, `gh` and `docker` around real git.
 
 **Verified with the real model (2026-12-28, one pilot):** a small Express API, four unattended tasks in the container, all

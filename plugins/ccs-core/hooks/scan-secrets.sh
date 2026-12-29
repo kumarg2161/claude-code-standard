@@ -31,7 +31,8 @@ else
   FILES=$( { git diff --name-only --diff-filter=ACMR HEAD 2>/dev/null
              git ls-files --others --exclude-standard 2>/dev/null; } | sort -u)
 fi
-[ -z "$FILES" ] && exit 0
+# pending mode lists its own files further down: an ignored file added with -f is in none of the lists above
+[ -z "$FILES" ] && [ "$MODE" != "pending" ] && exit 0
 
 # name : case-flag (i = case-insensitive) : soft-flag (1 = apply the placeholder
 # filter) : pattern.  High-confidence token shapes are NOT placeholder-filtered:
@@ -77,7 +78,10 @@ skipped() {
 # runs once however many files changed.
 added_lines() {
   if [ "$MODE" = "history" ]; then git -c core.quotePath=false log -p --format= -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR "${RANGE[@]}" --
-  elif [ "$MODE" = "pending" ] && git rev-parse -q --verify HEAD >/dev/null; then git -c core.quotePath=false diff HEAD -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR
+  elif [ "$MODE" = "pending" ] && git rev-parse -q --verify HEAD >/dev/null; then
+    # both: what is staged may differ from what is in the file now
+    git -c core.quotePath=false diff --cached -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR
+    git -c core.quotePath=false diff HEAD -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR
   else git -c core.quotePath=false diff --cached -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR; fi
 }
 
@@ -91,7 +95,12 @@ if [ "$MODE" != "worktree" ]; then
       h && /^\+/{size[f]+=length($0); if (size[f]<=max) {print substr($0,2) >> text; print f "\t" n >> where}; n++}'
 fi
 # Whole files: everything changed in worktree mode, and what is not tracked yet in pending mode.
-[ "$MODE" = "pending" ] && FILES=$(git ls-files --others --exclude-standard 2>/dev/null)
+# SCAN_FORCED: paths given to `git add -f`, which takes ignored files too.
+if [ "$MODE" = "pending" ]; then
+  FILES=$( { git ls-files --others --exclude-standard
+             # shellcheck disable=SC2086
+             [ -n "${SCAN_FORCED:-}" ] && (set -f; git ls-files --others -- $SCAN_FORCED); } 2>/dev/null | sort -u)
+fi
 if [ "$MODE" = "worktree" ] || [ "$MODE" = "pending" ]; then
   while IFS= read -r f; do
     [ -f "$f" ] && ! skipped "$f" || continue

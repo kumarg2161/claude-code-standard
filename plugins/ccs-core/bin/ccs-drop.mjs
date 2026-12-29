@@ -8,6 +8,7 @@ import * as G from './lib/git.mjs';
 import { tail } from './lib/proc.mjs';
 import { takeLock } from './lib/lock.mjs';
 import { readState, writeState, featureDirs, pendingFeatures } from './lib/batch.mjs';
+import { parseDepends } from './lib/tasks.mjs';
 
 const die = (msg, code = 1) => { console.error(msg); process.exit(code); };
 
@@ -22,8 +23,11 @@ async function main() {
   takeLock(repo);
   const base = await G.gitOut(repo, ['branch', '--show-current']);
   const state = readState(repo);
-  const feature = (await featureDirs(repo, 'HEAD')).find(d => d === number || d.startsWith(`${number.split('-')[0]}-`));
-  if (!feature) die(`no feature ${number} under specs/`);
+  const dirs = await featureDirs(repo, 'HEAD');
+  const matches = dirs.includes(number) ? [number] : /^\d+$/.test(number) ? dirs.filter(d => d.startsWith(`${number}-`)) : [];
+  if (!matches.length) die(`no feature ${number} under specs/`);
+  if (matches.length > 1) die(`${number} matches ${matches.join(' and ')}: give the full folder name`);
+  const feature = matches[0];
   if (state && state.base !== base) die(`switch to ${state.base} first`);
   const specPath = join(repo, 'specs', feature, 'spec.md');
   if (await G.gitOut(repo, ['status', '--porcelain', '--', `specs/${feature}`])) die(`commit or discard your changes under specs/${feature} first`);
@@ -45,8 +49,29 @@ async function main() {
   const waiting = batch ? await pendingFeatures(repo, base, batch) : [];
   const mine = !!batch && (waiting.some(f => f.feature === feature) || !!state.ranges?.[feature]?.length);
   const others = waiting.filter(f => f.feature !== feature);
+  // Removing a feature that a later one is built on would leave that one broken and still described as tested.
+  if (mine) {
+    const needs = new Map();
+    for (const f of others) needs.set(f.feature, parseDepends(await G.showFile(repo, batch, `specs/${f.feature}/spec.md`) || ''));
+    const gone = [feature];
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const [f, deps] of needs) if (!gone.includes(f) && deps.some(n => gone.some(g => g.startsWith(`${n}-`)))) { gone.push(f); grew = true; }
+    }
+    if (gone.length > 1) die(`${gone.slice(1).join(', ')} depend(s) on ${feature}: drop ${gone.length > 2 ? 'those' : 'that one'} first. Nothing was changed.`);
+  }
+  // Commits on the batch that are not this feature's (a colleague's fix, say) must survive the drop.
+  const foreign = [];
+  if (mine) {
+    const own = new Set();
+    for (const [before, after] of state.ranges?.[feature] || []) for (const c of (await G.gitOut(repo, ['rev-list', `${before}..${after}`]) || '').split('\n')) own.add(c);
+    if (own.size) foreign.push(...(await G.gitOut(repo, ['rev-list', '--no-merges', `${base}..${batch}`]) || '').split('\n').filter(c => c && !own.has(c)));
+  }
+  // Every checkout that will be touched must be clean before anything changes.
+  for (const dir of [join(repo, '.ccs', 'worktrees', feature), ...(mine ? [join(repo, '.ccs', 'worktrees', 'batch')] : [])])
+    if (existsSync(dir) && (await G.dirtyFiles(dir)).length) die(`${dir} has uncommitted changes; commit or remove them first. Nothing was changed.`);
 
-  if (mine && others.length) { // revert only this feature's own commits
+  if (mine && (others.length || foreign.length)) { // revert only this feature's own commits
     const commits = [];
     for (const [before, after] of [...(state.ranges?.[feature] || [])].reverse()) {
       const out = await G.gitOut(repo, ['rev-list', '--no-merges', '--first-parent', `${before}..${after}`, `^${base}`]);
@@ -63,7 +88,9 @@ async function main() {
       await G.git(wt, ['revert', '--abort']); await G.resetHard(wt, before);
       die(`could not remove ${feature} without a conflict: a later feature builds on it. Nothing was changed. Drop that one first, or revert by hand in ${wt}.`);
     }
-    console.log(`Removed ${commits.length} commit(s) of ${feature} from ${batch}. A PR already open for it changes when you raise it again.`);
+    writeState(repo, { ...state, removed: [...new Set([...(state.removed || []), feature])] });
+    console.log(`Removed ${commits.length} commit(s) of ${feature} from ${batch}. What is left was not re-tested. A PR already open for it changes when you raise it again.`);
+    if (foreign.length) console.log(`${foreign.length} commit(s) that are not this feature's stay on ${batch}.`);
   } else if (mine) {
     await removeWorktree(join(repo, '.ccs', 'worktrees', 'batch'));
     await backup(batch, batch.slice(4));

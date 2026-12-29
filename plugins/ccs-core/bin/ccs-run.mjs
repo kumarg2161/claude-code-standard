@@ -186,7 +186,7 @@ async function main() {
     for (const f of cyclic) L.add('feature_skipped', { feature: f, reason: 'its "Depends on" line is part of a cycle' });
     if (!order.length) { st.stop = 'nothing-to-do'; console.log('No APPROVED features to run on', base); }
 
-    if (order.length && !cfg.dryRun && !process.env.CCS_CONTAINER) { // a contained run is synced by the host before it starts
+    if (order.length && !cfg.dryRun && !cfg.newBatch && !process.env.CCS_CONTAINER) { // a contained run is synced by the host before it starts
       const s = await syncBatch(repo);
       if (s.message) console.log(s.message);
       if (!s.ok && !s.offline) throw new Error(s.message);
@@ -222,7 +222,7 @@ async function main() {
     if (st.failed && !st.done && !st.aborted) st.status = 'failed';
     finalize();
   }
-  process.exit(st.status === 'failed' ? 1 : st.aborted ? 130 : 0);
+  process.exit(st.aborted ? 130 : st.status === 'failed' || (st.stop === 'account' && !st.done) ? 1 : 0);
 }
 
 // ------------------------------------------------------------------ batch
@@ -259,7 +259,7 @@ async function prepareBatch({ cfg, repo, base, L }) {
     const failed = await mergeRef(wt, base);
     if (failed) throw new Error(`${base} conflicts with the batch branch ${branch} (${failed}). Merge it by hand in ${wt}, or start over with --new-batch.`);
   }
-  const batch = { branch, ref: branch, wt, state: { branch, base, leftOut: cont ? state.leftOut || {} : {}, ranges: cont ? state.ranges || {} : {} } };
+  const batch = { branch, ref: branch, wt, state: { branch, base, leftOut: cont ? state.leftOut || {} : {}, ranges: cont ? state.ranges || {} : {}, removed: cont ? state.removed || [] : [] } };
   writeState(repo, batch.state);
   L.add('batch', { branch, continued: !!cont });
   return batch;
@@ -392,8 +392,11 @@ async function runFeature(ctx) {
     }
     const badInstall = cfg.install && await installDeps(wt, runDir, feature, cfg.installEnv, L);
     if (badInstall) throw Object.assign(new Error(`dependency install failed in ${badInstall.dir} (see logs); ${badInstall.blocked ? 'it looks like a blocked host: add it under "egress" in .claude/ccs-run.json' : 'fix the lockfile or pass --no-install'}`), { leaveOut: true });
-    await prepare(cfg, wt, runDir, feature);
+    const unprepared = await prepare(cfg, wt, runDir, feature);
     await reportBlocked(feature, L);
+    // With no work yet, this is the project's setup and nothing can be built on it.
+    if (unprepared && !exists) throw Object.assign(new Error(unprepared), { leaveOut: true });
+    if (unprepared) await G.resetHard(wt, await G.head(wt));
 
     const failedOrBlocked = new Set();
     let ranTasks = false;
@@ -433,6 +436,7 @@ async function runFeature(ctx) {
     await finishFeature({ ...ctx, wt, branch, ranTasks, unfinished, failedCount: failedOrBlocked.size, stopWhy });
   } catch (e) {
     L.add('error', { where: 'feature', feature, message: e.message });
+    st.failed++;
     if (e.leaveOut) st.consecutiveFails++; // a repository that rejects commits or installs will do so for every feature
     if (!cfg.dryRun) recordOutcome(repo, batch, feature, e.leaveOut ? e.message : `error: ${e.message}`);
     L.add('feature_end', { feature, status: e.leaveOut ? 'LEFT-OUT' : 'ERROR', reason: e.leaveOut ? e.message : null, error: e.message });
@@ -456,15 +460,21 @@ async function installDeps(wt, runDir, feature, env, L) {
   return null;
 }
 
+// Returns why it failed, or null. A failure after work exists is reported by the gate, so a fix session or the
+// MEDIUM rollback can deal with it.
 async function prepare(cfg, wt, runDir, feature) {
   mkdirSync(join(runDir, 'logs', feature), { recursive: true });
-  for (const [i, cmd] of cfg.prepare.entries()) {
+  const log = gateLog(runDir, feature, { dir: '.', kind: 'prepare' });
+  for (const cmd of cfg.prepare) {
     const r = await run('sh', ['-c', cmd], { cwd: wt, baseEnv: cfg.gateEnv, timeoutMs: 15 * 60e3, graceMs: 5000 });
-    writeFileSync(join(runDir, 'logs', feature, `prepare${i + 1}.log`), r.stdout + '\n' + r.stderr);
-    if (r.code !== 0) throw Object.assign(new Error(`prepare command "${cmd}" failed (see logs): ${tail(r.stderr || r.stdout, 3)}`), { leaveOut: true });
+    writeFileSync(log, `$ ${cmd}\n${r.stdout}\n${r.stderr}`);
+    if (r.code !== 0) return `prepare command "${cmd}" failed: ${tail(r.stderr || r.stdout, 3)}`;
   }
   const left = cfg.prepare.length ? await G.dirtyFiles(wt) : [];
-  if (left.length) throw Object.assign(new Error(`prepare left files that git does not ignore (${left.slice(0, 3).join('; ')}): add them to .gitignore`), { leaveOut: true });
+  if (!left.length) return null;
+  const why = `prepare left files that git does not ignore (${left.slice(0, 3).join('; ')}): add them to .gitignore`;
+  writeFileSync(log, why);
+  return why;
 }
 
 // In a container the proxy knows which hosts it turned away; say so while it can still be tied to a step.
@@ -623,9 +633,9 @@ async function priorReview(wt, feature, batch) {
 async function finishFeature(ctx) {
   const { cfg, repo, base, batch, feature, wt, branch, L, st, runDir, unfinished, failedCount, stopWhy, settingsFile, pluginDirs } = ctx;
   const gateNow = async () => {
-    await prepare(cfg, wt, runDir, feature);
+    const unprepared = await prepare(cfg, wt, runDir, feature);
     const before = await G.head(wt);
-    const g = await runGate({ cfg, wt, base, runDir, feature });
+    const g = unprepared ? { ok: false, altered: [], rows: [{ dir: '.', kind: 'prepare', exit: 1 }] } : await runGate({ cfg, wt, base, runDir, feature });
     if ((await G.dirtyFiles(wt)).length) await G.resetHard(wt, before); // snapshots, reports, `lint --fix`
     L.add('gate', { feature, ok: g.ok, rows: g.rows, altered: g.altered }); return g;
   };

@@ -67,7 +67,8 @@ The proxy checks the TLS server name against the host list. The network is creat
 - **Re-runs:** an unmerged batch is continued, after taking in commits others pushed to it and merging base into it. A
   conflict stops the run; merge by hand or pass `--new-batch`. A review made for one batch is not reused in another.
 - **Dropping:** `ccs-drop.mjs NNN` (or `--redo`) takes one feature out of the batch by reverting its own commits, and keeps
-  a copy under `refs/ccs-backup/`. "Merged" is decided by the task checkmarks on base, so squash merges are recognised.
+  a copy under `refs/ccs-backup/`. It refuses when a later feature depends on it, and the PR then says the rest was not
+  re-tested. "Merged" is decided by the task checkmarks on base, so squash merges are recognised.
 - **Small fixes are never run unattended.** The runner reads `specs/NNN-slug/` only, not `specs/adhoc/`.
 
 ## The morning after

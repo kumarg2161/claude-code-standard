@@ -45,7 +45,7 @@ export function summarize(events, { now = new Date() } = {}) {
       case 'feature_end': { const f = F(e.feature); f.status = e.status; f.reason = e.reason ?? null; if (e.error) f.error = e.error; break; }
       case 'error': errors.push({ t: e.t, where: e.where, message: e.message, feature: e.feature, task: e.task }); break;
       case 'stop': run.stopReason = e.reason; break;
-      case 'not_applied': notApplied.push({ branch: e.branch, incoming: e.incoming }); break;
+      case 'not_applied': notApplied.push({ branch: e.branch, incoming: e.incoming, secret: !!e.secret }); break;
       case 'run_end': run.end = e.t; run.status = e.status; break;
     }
   }
@@ -63,7 +63,7 @@ export function summarize(events, { now = new Date() } = {}) {
 
 export function nextActions(s) {
   const out = [];
-  for (const k of s.notApplied || []) out.push(`This run's work on ${k.branch} was NOT applied (the branch changed or was checked out). It is at ${k.incoming}; merge it before raising a PR.`);
+  for (const k of s.notApplied || []) out.push(k.secret ? `${k.branch} was NOT imported: it contains your model credential. Rotate it now. The commits are at ${k.incoming}; do not merge or push them.` : `This run's work on ${k.branch} was NOT applied (the branch changed or was checked out). It is at ${k.incoming}; merge it before raising a PR.`);
   const ready = s.features.filter(f => f.status === 'IN-BATCH').map(f => f.feature);
   if (ready.length) out.push(`Raise one PR for ${ready.join(', ')} (batch ${s.run.batch}): type /ccs-core:ccs in Claude Code.`);
   for (const f of s.features) {

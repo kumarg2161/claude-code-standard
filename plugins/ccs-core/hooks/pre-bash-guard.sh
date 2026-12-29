@@ -81,13 +81,29 @@ only_build_output() {
   [ "$n" -gt 0 ]
 }
 
-# A request to a server on this machine sends nothing out: at least one local address, and no other address at all.
+# A plain curl to one server on this machine sends nothing out. Anything not recognised here is refused: no
+# variables or substitutions, only the flags listed, and exactly one address, which must be local.
 only_local() {
-  local rest
-  rest=$(printf '%s' "$1" | sed -E "s/(^|[[:space:]])(-d|-H|-F|--data[a-z-]*|--header|--form|--json|--post-data)([[:space:]]+|=)('[^']*'|\"[^\"]*\"|[^[:space:]]+)/ \2 /g" | tr -d "\"'")
-  printf '%s' "$rest" | grep -qE '(^|[[:space:]])(https?://)?(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?([/?]|[[:space:]]|$)' || return 1
-  rest=$(printf '%s' "$rest" | sed -E 's#(^|[[:space:]])(https?://)?(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?([/?][^[:space:]]*)?#\1#g')
-  ! printf '%s' "$rest" | grep -qE '://|(^|[[:space:]=@])[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:[0-9]+)?(/|[[:space:]]|$)|(^|[[:space:]])(-x|--proxy|--resolve|--connect-to|-K|--config)([[:space:]=]|$)|[$`]'
+  case "$COMMAND" in *'$'*|*'`'*|*\\$'\n'*) return 1 ;; esac
+  local words w skip=0 urls=0 first=1
+  local url='^(https?://)?(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?([/?][^@]*)?$'
+  words=$(printf '%s' "$1" | sed -E "s/[0-9]?>&[0-9]//g; s/[0-9]?>>?[[:space:]]*[^[:space:]]+//g;
+    s#[\"']((https?://)?(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?([/?][^\"' ]*)?)[\"']#\1#g; s/'[^']*'/Q/g; s/\"[^\"]*\"/Q/g")
+  set -f
+  for w in $words; do
+    if [ "$first" = 1 ]; then first=0; [ "$w" = curl ] || { set +f; return 1; }; continue; fi
+    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    case "$w" in
+      -X|--request|-H|--header|-d|--data|--data-raw|--data-binary|--data-urlencode|--json|-F|--form|-m|--max-time|--retry) skip=1 ;;
+      --silent|--show-error|--fail|--include|--verbose|--head) ;;
+      -*)
+        if [[ "$w" =~ ^-[sSfivI]*[XHdm]$ ]]; then skip=1
+        elif ! [[ "$w" =~ ^-([sSfivI]+|[sSfivI]*X[A-Z]+)$ ]]; then set +f; return 1; fi ;;
+      *) if [[ "$w" =~ $url ]]; then urls=$((urls+1)); else set +f; return 1; fi ;;
+    esac
+  done
+  set +f
+  [ "$urls" = 1 ]
 }
 
 # $1 = scanner mode, $2 = what was scanned, rest = arguments for history mode.
@@ -96,14 +112,24 @@ scan_or_deny() {
   shift 2
   local scan="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/hooks/scan-secrets.sh"
   [ -x "$scan" ] || return 0
-  out=$("$scan" "$mode" "$@" 2>&1) && return 0
+  out=$(cd "${TARGET:-.}" 2>/dev/null; "$scan" "$mode" "$@" 2>&1) && return 0
   deny "Potential secret in $what (if a line is a false positive, add 'pragma: allowlist secret' to it):${out:+ $out}"
 }
 
 # --------------------------------------------------------------- per segment
 SEGMENTS=$(printf '%s' "$COMMAND" | sed -E 's/(\&\&|\|\||;|\|)/\n/g')
 
+# Where a later git command runs: after `cd dir`, or with `git -C dir`.
+CD_DIR=""
+FORCED=$(printf '%s' "$SEGMENTS" | grep -E '(^|[[:space:]])git[[:space:]].*(add|stage)[[:space:]].*(-[a-zA-Z]*f([[:space:]]|$|[a-zA-Z])|--force)' | sed -E 's/^.*[[:space:]](add|stage)[[:space:]]+//' | tr ' ' '\n' | grep -v '^-' | tr -d "\"'" | tr '\n' ' ')
+
 while IFS= read -r RAW; do
+  case "$(printf '%s' "$RAW" | sed -E 's/^[[:space:]]+//')" in
+    cd\ *) CD_DIR=$(printf '%s' "$RAW" | sed -E 's/^[[:space:]]*cd[[:space:]]+//; s/[[:space:]]+$//' | tr -d "\"'") ;;
+  esac
+  TARGET=$(printf '%s' "$RAW" | sed -nE 's/^.*git[[:space:]]+-C[[:space:]]+([^[:space:]]+).*$/\1/p' | tr -d "\"'")
+  [ -n "$TARGET" ] || TARGET="$CD_DIR"
+  [ -n "$TARGET" ] && [ ! -d "$TARGET" ] && TARGET=""
   seg=$(printf '%s' "$RAW" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
   [ -z "$seg" ] && continue
   # `git -C dir push`, `command git push` and `/usr/bin/git push` are the same command as `git push`.
@@ -210,12 +236,18 @@ while IFS= read -r RAW; do
     bare=$(printf '%s' "$seg" | sed -E "s/\"[^\"]*\"//g; s/'[^']*'//g; s/^git[[:space:]]+commit//; s/(^|[[:space:]])(-[a-zA-Z]*[mFCc]|--message|--file|--author|--date)([[:space:]]+|=)[^[:space:]-][^[:space:]]*/ \2 /g")
     printf '%s' "$bare" | grep -qE '(^|[[:space:]])(-[a-zA-Z]*a[a-zA-Z]*|--all)([[:space:]=]|$)' && mode=pending
     printf '%s' "$bare" | grep -qE '(^|[[:space:]])[^-[:space:]<>&0-9][^[:space:]]*' && mode=pending
+    export SCAN_FORCED="$FORCED"
     scan_or_deny "$mode" "what this commit would take"
   fi
 
-  if has '^git[[:space:]]+push([[:space:]]|$)' "$s" && git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  if has '^git[[:space:]]+push([[:space:]]|$)' "$s" && git -C "${TARGET:-.}" rev-parse -q --verify HEAD >/dev/null 2>&1; then
     refs=HEAD
-    for w in $seg; do git show-ref -q --verify "refs/heads/$w" 2>/dev/null && refs="$refs $w"; done
+    set -f
+    for w in $seg; do
+      w="${w#+}"; w="${w%%:*}"; w="${w#refs/heads/}"
+      [ -n "$w" ] && git -C "${TARGET:-.}" show-ref -q --verify "refs/heads/$w" 2>/dev/null && refs="$refs $w"
+    done
+    set +f
     # shellcheck disable=SC2086
     scan_or_deny history "commits not yet on a remote" $refs --not --remotes
   fi

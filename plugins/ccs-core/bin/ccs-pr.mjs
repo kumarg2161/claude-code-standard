@@ -57,7 +57,7 @@ async function describe(repo, state, features) {
   // Work in the batch that the runner did not accept: a later task failed, or something other than the runner put it there.
   const partial = leftOut.filter(([f]) => included.has(f)).map(([f, why]) => `${f}: ${why}`);
   const title = titles.length === 1 ? titles[0] : `Overnight batch: ${titles.join(', ')}`;
-  const body = [`Built by unattended runs on \`${state.branch}\`. ${partial.length ? 'WARNING: some work here was NOT accepted by the run; see the end.' : 'Each feature passed its tests and an independent review by a fresh session.'}`,
+  const body = [`Built by unattended runs on \`${state.branch}\`. ${state.removed?.length ? `WARNING: ${state.removed.join(', ')} was removed from this batch afterwards, and what is left was not re-tested.` : partial.length ? 'WARNING: some work here was NOT accepted by the run; see the end.' : 'Each feature passed its tests and an independent review by a fresh session.'}`,
     ...sections,
     ...(leftOut.length ? [`## Left out by the run\n\n${leftOut.map(([f, why]) => `- \`${f}\`${included.has(f) ? ' (**partly in this PR**)' : ''}: ${why}`).join('\n')}`] : [])].join('\n\n');
   return { title: title.length > 200 ? `${title.slice(0, 197)}...` : title, body, partial };

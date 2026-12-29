@@ -13,7 +13,11 @@ const VERIFY = /(^|\/)\.claude\/verify\.json$/;
 const TOOL_CONFIG = /(^|\/)(\.[^/]+|[^/]+\.(config|rc)\.[cm]?[jt]s)$/;
 const NO_OP = /^\s*(true|:|exit 0|echo\b[^&|;]*)\s*$|--passWithNoTests/;
 const SCRIPT = /^(pre|post)?(test|lint|typecheck|type-check)(:|$)/;
-const DISABLED = /\b(?:it|test|describe)(?:\.\w+)*\.(?:only|skip)\b\s*[(.`]|\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(|@pytest\.mark\.skip\b|\bt\.Skip(?:Now|f)?\(/;
+const DISABLED = [ // by language, so that `model.fit(x)` is not taken for a focused test
+  [/\.[cm]?[jt]sx?$/, /\b(?:it|test|describe)(?:\.\w+)*\.(?:only|skip)\b\s*[(.`]|(?<![.\w])(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(/],
+  [/\.py$/, /@(?:pytest\.mark|unittest)\.skip\b|\bpytest\.skip\s*\(/],
+  [/\.go$/, /\bt\.Skip(?:Now|f)?\(/],
+];
 
 // [status, path] for everything the branch changed. Renames are reported as such, so a moved test is not "deleted".
 export async function changedFiles(wt, base) {
@@ -68,7 +72,7 @@ export async function testSettingChanges(wt, base, changes) {
     if (VERIFY.test(path)) { out.push(`${status === 'A' ? 'added' : 'changed'} ${path}`); continue; }
     if (status !== 'D' && TEST_FILE.test(path)) { // a focused or skipped test passes while others never run
       const diff = (await git(wt, ['diff', '-U0', '--no-color', '--no-ext-diff', '-M', from, 'HEAD', '--', ...(old ? [old] : []), path])).stdout;
-      if (diff.split('\n').some(l => l.startsWith('+') && !l.startsWith('+++') && DISABLED.test(l))) out.push(`focused or skipped tests (.only/.skip) added in ${path}`);
+      if (diff.split('\n').some(l => l.startsWith('+') && !l.startsWith('+++') && DISABLED.some(([file, re]) => file.test(path) && re.test(l)))) out.push(`focused or skipped tests (.only/.skip) added in ${path}`);
     }
     if (status === 'A') { // normal for a new component; suspicious where tests already ran
       const mixed = MIXED_CONFIG.test(path) && testsPart(path, await text('HEAD', path));
