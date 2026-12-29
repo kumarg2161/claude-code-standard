@@ -35,7 +35,7 @@ export function summarize(events, { now = new Date() } = {}) {
         run.spentUsd += e.costUsd ?? 0; break; }
       case 'task_skipped': { const r = T(F(e.feature), e.task); r.status = e.status; r.reason = e.reason; if (e.title) r.title = e.title; break; }
       case 'medium_fix': { const f = F(e.feature); f.findings = e.findings || []; f.mediumFix = { kept: !!e.kept, reason: e.reason ?? null }; break; }
-      case 'review': { const f = F(e.feature); f.findings = e.findings || []; f.reviews.push({ round: e.round, reviewer: e.reviewer, verdict: e.verdict,
+      case 'review': { const f = F(e.feature); f.findings = e.findings || []; f.reviews.push({ round: e.round, reviewer: e.reviewer, model: e.model ?? null, verdict: e.verdict,
         counts: e.counts || {}, costUsd: e.costUsd ?? 0, artifact: e.artifact ?? null, note: e.note ?? null });
         run.spentUsd += e.costUsd ?? 0; run.reviewer = e.reviewer; break; }
       case 'spend': { run.spentUsd += e.costUsd ?? 0; break; }

@@ -12,8 +12,10 @@ export function parseVerdict(text) {
   const verdict = m ? m[1].toUpperCase() : 'UNPARSEABLE';
   const counts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 };
   const findings = [];
+  let unreadable = 0;
   for (const l of String(text || '').split('\n')) {
-    const r = l.match(/^\|\s*(F-\d+)\s*\|\s*(CRITICAL|HIGH|MEDIUM|LOW)\s*\|(.*)\|\s*$/i);
+    const r = l.match(/^\|\s*[*_`]*(F-\d+)[*_`]*\s*\|\s*[*_`]*(CRITICAL|HIGH|MEDIUM|LOW)[*_`]*\s*\|(.*?)\|?\s*$/i);
+    if (!r && /^\|\s*[*_`]*F-\d+/i.test(l)) unreadable++; // a finding whose severity cannot be read may be a serious one
     if (r) {
       counts[r[2].toUpperCase()]++;
       const [location = '', issue = ''] = r[3].split(/(?<!\\)\|/).map(x => x.trim().replace(/\\\|/g, '|'));
@@ -22,7 +24,7 @@ export function parseVerdict(text) {
     }
   }
   // APPROVED with a CRITICAL/HIGH finding is self-contradictory: do not trust the verdict line.
-  const effective = verdict === 'APPROVED' && (counts.CRITICAL || counts.HIGH) ? 'CHANGES-REQUIRED' : verdict;
+  const effective = verdict === 'APPROVED' && (counts.CRITICAL || counts.HIGH || unreadable) ? 'CHANGES-REQUIRED' : verdict;
   return { verdict: effective, claimed: verdict, counts, findings };
 }
 
@@ -73,6 +75,9 @@ ${diff}
 `;
 }
 
+// The model the reviewer agent file asks for; the frontmatter is stripped from the prompt, so it is applied here.
+export const agentModel = pluginRoot => (rd(join(pluginRoot, 'agents', 'pr-reviewer.md')).match(/^---[\s\S]*?^model:\s*(\S+)[\s\S]*?^---/m) || [])[1] || null;
+
 function systemPrompt(pluginRoot) {
   const raw = rd(join(pluginRoot, 'agents', 'pr-reviewer.md'));
   return raw.replace(/^---[\s\S]*?---\s*/, '');
@@ -81,9 +86,10 @@ function systemPrompt(pluginRoot) {
 export async function reviewOnce({ wt, feature, base, round, runDir, cfg, pluginRoot, notes, checks }) {
   const prompt = await buildReviewPrompt({ wt, feature, base, notes, checks });
   const sys = systemPrompt(pluginRoot);
+  const asked = cfg.reviewModel || agentModel(pluginRoot) || cfg.model;
   const logs = join(runDir, 'logs', feature); mkdirSync(logs, { recursive: true });
   const want = cfg.reviewer; // auto | claude | codex
-  let reviewer = null, text = '', cost = 0, note = null;
+  let reviewer = null, text = '', cost = 0, note = null, model = null;
 
   const tryCodex = want === 'codex' || (want === 'auto' && cfg.codexAvailable);
   if (tryCodex) {
@@ -98,10 +104,10 @@ export async function reviewOnce({ wt, feature, base, round, runDir, cfg, plugin
     const args = ['-p', '--append-system-prompt', sys, '--output-format', 'json', '--permission-mode', 'dontAsk',
       '--permission-prompts', 'none', '--allowedTools', 'Read,Grep,Glob', '--disallowedTools', 'Read(**/specs/**/tasks/**)',
       '--setting-sources', 'project,local', '--max-budget-usd', String(Math.max(0.5, cfg.reviewBudget)), '--no-session-persistence'];
-    if (cfg.reviewModel || cfg.model) args.push('--model', cfg.reviewModel || cfg.model);
+    if (asked) args.push('--model', asked);
     const r = await run(cfg.claudeBin, args, { cwd: wt, baseEnv: cfg.modelEnv, input: prompt, timeoutMs: cfg.reviewTimeoutMs, graceMs: 15000 });
     writeFileSync(join(logs, `review-r${round}.claude.json`), r.stdout);
-    try { const j = JSON.parse(r.stdout); text = String(j.result || ''); cost = j.total_cost_usd || 0; } catch { text = r.stdout; }
+    try { const j = JSON.parse(r.stdout); text = String(j.result || ''); cost = j.total_cost_usd || 0; model = Object.keys(j.modelUsage || {}).join(', ') || asked; } catch { text = r.stdout; }
     reviewer = 'claude';
     const outage = outageKind(r.stdout);
     if (outage) return { reviewer, outage, costUsd: 0, stdout: r.stdout };
@@ -111,5 +117,5 @@ export async function reviewOnce({ wt, feature, base, round, runDir, cfg, plugin
   const rel = `specs/${feature}/review/pr-review-round${round}.md`;
   mkdirSync(join(wt, 'specs', feature, 'review'), { recursive: true });
   writeFileSync(join(wt, rel), `<!-- reviewer: ${reviewer}; round ${round}; produced by a fresh session that saw only spec, plan, contracts, constitution and the diff -->\n${text}\n`);
-  return { reviewer, ...parsed, costUsd: cost, artifact: rel, note, text };
+  return { reviewer, model, ...parsed, costUsd: cost, artifact: rel, note, text };
 }

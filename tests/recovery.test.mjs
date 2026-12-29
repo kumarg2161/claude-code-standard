@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { g, makeRepo, oneTask, run, runner, feature, callsOf, ledgerOf, inBranch, TASKS, PR } from './helpers.mjs';
 import { parseTasks } from '../plugins/ccs-core/bin/lib/tasks.mjs';
 import { installPlan } from '../plugins/ccs-core/bin/lib/install.mjs';
-import { changedFiles, testSettingChanges } from '../plugins/ccs-core/bin/lib/gate.mjs';
+import { parseVerdict } from '../plugins/ccs-core/bin/lib/review.mjs';
+import { changedFiles, testSettingChanges, untested } from '../plugins/ccs-core/bin/lib/gate.mjs';
 import { outageKind } from '../plugins/ccs-core/bin/lib/outage.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -212,4 +213,53 @@ test('a fix that breaks the checks, or is not approved again, is thrown away', a
 test('--review-rounds 0 turns the MEDIUM round off', async () => {
   const { d, done, logs } = medium(['medium'], {}, ['--review-rounds', '0']); assert.equal((await done).code, 0);
   assert.equal(feature(d, '001-demo').status, 'IN-BATCH'); assert.equal(fixes(logs.claude).length, 0);
+});
+
+const pkg = test => JSON.stringify({ scripts: test ? { test } : {} });
+const monorepo = () => {
+  const d = mkdtempSync(join(tmpdir(), 'ccs-mono-'));
+  for (const [dir, t] of [['.', 'pnpm -r test'], ['apps/api', 'vitest run'], ['apps/mobile', null]]) {
+    mkdirSync(join(d, dir, 'src'), { recursive: true }); writeFileSync(join(d, dir, 'package.json'), pkg(t)); }
+  return d;
+};
+const rows = [{ dir: '.', kind: 'test' }, { dir: 'apps/api', kind: 'test' }];
+
+test('a root test script does not cover a package that has its own manifest and no tests', () => {
+  const d = monorepo();
+  assert.deepEqual(untested(d, [['M', 'apps/mobile/src/Pay.tsx'], ['M', 'apps/api/src/a.ts'], ['M', 'src/root.ts']], rows), ['apps/mobile']);
+  writeFileSync(join(d, 'apps/mobile/package.json'), pkg('true'));
+  assert.deepEqual(untested(d, [['A', 'apps/mobile/package.json'], ['A', 'apps/mobile/src/Pay.tsx']], [...rows, { dir: 'apps/mobile', kind: 'test' }]), ['apps/mobile']);
+  mkdirSync(join(d, '.claude')); writeFileSync(join(d, '.claude/verify.json'), '{"test":"make test"}');
+  assert.deepEqual(untested(d, [['M', 'apps/mobile/src/Pay.tsx']], [{ dir: '.', kind: 'test' }]), []);
+});
+
+test('focused and skipped tests added by a branch need a person', async () => {
+  const d = solo(); writeFileSync(join(d, 'a.test.js'), "it('a', f);\nit.skipIf(ci)('b', f);\n"); commitAll(d, 'test');
+  const base = g(d, 'rev-parse', 'HEAD');
+  writeFileSync(join(d, 'a.test.js'), "it('a', f);\nit.skipIf(ci)('b', f);\nit('c', f);\n"); commitAll(d, 'more');
+  assert.deepEqual(await testSettingChanges(d, base, await changedFiles(d, base)), []);
+  writeFileSync(join(d, 'b.test.js'), "describe.only('x', f);\n"); commitAll(d, 'focus');
+  assert.match((await testSettingChanges(d, base, await changedFiles(d, base)))[0], /\.only\/\.skip\) added in b\.test\.js/);
+});
+
+test('a bold severity counts, and an unreadable one is never approved', () => {
+  const row = s => `| ID | Severity | L | I | F |\n| F-1 | ${s} | a:1 | bad | fix |\n\nVerdict: APPROVED\n`;
+  assert.equal(parseVerdict(row('**HIGH**')).verdict, 'CHANGES-REQUIRED');
+  assert.equal(parseVerdict(row('**HIGH**')).counts.HIGH, 1);
+  assert.equal(parseVerdict(row('Severe')).verdict, 'CHANGES-REQUIRED');
+  assert.equal(parseVerdict(row('LOW')).verdict, 'APPROVED');
+});
+
+test('the review runs on the model its agent file names unless one is given', async () => {
+  const model = argv => argv[argv.indexOf('--model') + 1];
+  const a = run(solo(), 'r1'); assert.equal((await a.done).code, 0);
+  assert.equal(model(reviews(a.logs.claude)[0].argv), 'opus');
+  const b = runner(solo(), ['--budget-usd', '20', '--run-id', 'r1', '--review-model', 'haiku']); assert.equal((await b.done).code, 0);
+  assert.equal(model(reviews(b.logs.claude)[0].argv), 'haiku');
+});
+
+test('a PR that changes database code says it met no real database', async () => {
+  const d = solo();
+  assert.equal((await run(d, 'r1', { FAKE_WRITE: JSON.stringify({ 'src/user.repository.js': 'export const a = 1;\n' }) }).done).code, 0);
+  assert.match(execFileSync('node', [PR, '--repo', d, '--summary'], { encoding: 'utf8' }), /not run against a real database[\s\S]*user\.repository\.js/);
 });

@@ -28,6 +28,9 @@ async function sensitive(repo, range, branch) {
   return [...new Set(r.stdout.split('\n').filter(f => SENSITIVE.test(f)))].sort();
 }
 
+// Unattended runs have no database, so this code has only met fakes.
+const DATABASE = /(^|\/)(migrations?|prisma|drizzle)\/|\.(sql|prisma)$|(repositor(y|ies)|\.repo)\.[cm]?[jt]s$|(^|\/)repositor(y|ies)\/|(^|\/)db\/.*\.[cm]?[jt]s$/i;
+
 async function describe(repo, state, features) {
   const titles = [], sections = [];
   for (const { feature, tasks } of features) {
@@ -84,7 +87,10 @@ async function main() {
   const described = await describe(repo, state, waiting);
   const { title } = described;
   const risky = await sensitive(repo, range, branch);
+  const changed = (await G.gitOut(repo, ['-c', 'core.quotePath=false', 'diff', '--name-only', `${upstream}...${branch}`]) || '').split('\n');
+  const data = changed.filter(f => DATABASE.test(f) && !/^specs\//.test(f) && !/\.(test|spec)\./.test(f));
   const body = [described.body,
+    data.length ? `## Database code was not run against a real database\n\nTest these against one before merging:\n${data.slice(0, 20).map(f => `- \`${f}\``).join('\n')}` : null,
     local.length ? `## Also in this PR\n\nCommits on your local \`${base}\` that are not on GitHub yet:\n${local.slice(0, 30).map(l => `- ${quiet(l)}`).join('\n')}` : null,
     risky.length ? `## Check these first\n\nFiles that can run or steer tools by themselves:\n${risky.map(f => `- \`${f}\``).join('\n')}` : null].filter(Boolean).join('\n\n');
   if (summary) { console.log(`Batch ${branch} -> ${base}\nTitle: ${title}\n\n${body}`); return; }

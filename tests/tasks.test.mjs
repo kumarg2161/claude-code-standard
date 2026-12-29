@@ -132,3 +132,12 @@ test('the human-task list and notes after the phases are prose, not broken task 
 `;
   assert.deepEqual(parseTasks(md).problems, []);
 });
+
+test('lint: login, payment and data deletion are never silently auto', () => {
+  for (const title of ['POST /login hashes with bcrypt and issues a cookie', 'Charge the card through Stripe and issue refunds', 'Delete all user data and ALTER TABLE users']) {
+    const d = mkdtempSync(join(tmpdir(), 'ccs-risk-'));
+    writeFileSync(join(d, 'spec.md'), '# Feature Spec: x\n- **Status:** PLANNED\n- **FR-001:** MUST\n');
+    writeFileSync(join(d, 'tasks.md'), `# Tasks\n- [ ] T001 [US1] [api] ${title}\n      AC: AC-1.1 (negative) ok | check: npm test\n      deps: none  autonomy: auto\n`);
+    assert.match(spawnSync('node', [LINT, d], { encoding: 'utf8' }).stdout, /autonomy: auto but mentions/, title);
+  }
+});

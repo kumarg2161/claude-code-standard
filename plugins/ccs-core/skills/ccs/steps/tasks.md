@@ -16,7 +16,8 @@ Generate tasks for the feature chosen by the router.
    - Include exact file paths. Mark `[P]` only for tasks touching different files with no dependency.
    - `deps:` must reference earlier task ids; no cycles.
 5. **Autonomy.** Default `autonomy: auto`. Use `autonomy: human (reason: ...)` for: ambiguous requirements,
-   visual/design-heavy work, auth/crypto/access-control, new architecture decisions, migrations against
+   visual/design-heavy work, auth/crypto/access-control (including login, sessions and cookies),
+   payments and billing, deleting or rewriting stored data, new architecture decisions, migrations against
    anything but a local database, anything needing a device/simulator, credentials or external accounts, and scaffolding or any task that adds or
    installs a dependency (runs cannot install; they only restore the lockfile).
    The human scaffold task also creates the test-runner config and setup files (`vitest.config.*`, `jest.config.*`,

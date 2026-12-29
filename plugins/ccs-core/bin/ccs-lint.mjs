@@ -41,7 +41,7 @@ problems.forEach(p => E(`tasks.md:${p.line}`, p.msg));
 if (!tasks.length) E('tasks', 'no tasks parsed from tasks.md');
 
 const ids = new Set();
-const RISKY = /\b(auth\w*|password|passwd|token|jwt|oauth|session|encrypt\w*|crypto\w*|secret|permission|rbac|acl|migrat\w*|schema change|visual|pixel|animation|layout|look and feel|brand)\b/i;
+const RISKY = /\b(auth\w*|password|passwd|token|jwt|oauth|session|encrypt\w*|crypto\w*|secret|permission|rbac|acl|migrat\w*|schema change|visual|pixel|animation|layout|look and feel|brand|log ?in|log[- ]?out|sign[- ]?(in|up)|cookie|bcrypt|argon2|payments?|charges? (the|a) |refunds?|billing|invoic\w*|stripe|paypal|checkout (page|flow|session)|(delet|remov|eras|wip|purg)\w* (all |the |a )?(user|customer|account)s?('s)? (data|records?|accounts?)|(delet|wip|purg)\w* all |(drop|alter|truncate) (table|column)|database schema)\b/i;
 const components = (flag('--components') || '').split(',').map(s => s.trim()).filter(Boolean);
 
 for (const t of tasks) {

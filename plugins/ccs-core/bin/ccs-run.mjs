@@ -112,7 +112,7 @@ async function main() {
   const override = readOverride(repo);
   const pass = [...override.passEnv, ...(process.env.CCS_PASS_ENV || '').split(',').filter(Boolean)];
   const forGate = scrubEnv(process.env, { pass });
-  cfg.gateEnv = forGate.env;
+  cfg.gateEnv = { CI: '1', ...forGate.env }; // test runners then refuse .only and do not watch
   // Lockfile installs may need registry tokens, but package scripts have no business with the model credential.
   cfg.installEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ANTHROPIC_|CLAUDE_CODE_OAUTH)/.test(k)));
   cfg.modelEnv = scrubEnv(process.env, { pass, who: 'model' }).env;
@@ -597,7 +597,7 @@ async function finishFeature(ctx) {
     const rv = await ctx.patiently(`${feature} review`, () => reviewOnce({ wt, feature, base, round, runDir, notes, checks: gate.rows, cfg: { ...cfg, reviewBudget: Math.min(cfg.reviewBudget, cfg.budget - st.spent - 0.1) }, pluginRoot: PLUGIN }));
     if (rv.outage) return null;
     st.spent += rv.costUsd;
-    L.add('review', { feature, round, reviewer: rv.reviewer, verdict: rv.verdict, counts: rv.counts, findings: open(rv.findings), costUsd: rv.costUsd, artifact: rv.artifact, note: rv.note });
+    L.add('review', { feature, round, reviewer: rv.reviewer, model: rv.model, verdict: rv.verdict, counts: rv.counts, findings: open(rv.findings), costUsd: rv.costUsd, artifact: rv.artifact, note: rv.note });
     await commit(wt, [`specs/${feature}/review`], `docs(review): independent review round ${round} (${rv.reviewer})`);
     return rv;
   };
