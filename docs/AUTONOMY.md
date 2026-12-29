@@ -64,8 +64,10 @@ The proxy checks the TLS server name against the host list. The network is creat
   the batch and continues. If nothing changed since its review, it is not reviewed again.
 - **Dependencies:** `- **Depends on:** 001` in `spec.md`. The feature runs after 001 and is skipped unless 001 is in the batch or
   already in base. A dependency counts when everything in it that does not need a person is done.
-- **Re-runs:** an unmerged batch is continued, after merging base into it. A conflict there stops the run; merge by hand or pass
-  `--new-batch`. "Merged" is decided by the task checkmarks on base, so squash merges are recognised.
+- **Re-runs:** an unmerged batch is continued, after taking in commits others pushed to it and merging base into it. A
+  conflict stops the run; merge by hand or pass `--new-batch`. A review made for one batch is not reused in another.
+- **Dropping:** `ccs-drop.mjs NNN` (or `--redo`) takes one feature out of the batch by reverting its own commits, and keeps
+  a copy under `refs/ccs-backup/`. "Merged" is decided by the task checkmarks on base, so squash merges are recognised.
 - **Small fixes are never run unattended.** The runner reads `specs/NNN-slug/` only, not `specs/adhoc/`.
 
 ## The morning after
@@ -93,18 +95,19 @@ The proxy checks the TLS server name against the host list. The network is creat
 | A red gate is repaired or reported | Runner | The failing output goes to a fresh fix session before any review, within `--review-rounds`. Not for a feature that cannot join the batch anyway. Tested. |
 | A MEDIUM fix cannot make an approved feature worse | Runner | Anything short of a green gate and a new approval restores the approved commit. The extra session and review cost money. Tested with a fake. |
 | Open review findings are shown | Report and `ccs-pr.mjs` | Listed from the latest kept review. The text is the reviewer's. Tested. |
-| A changed component needs a test command | Runner | A lint or typecheck alone does not pass. It checks that a command ran, not that it tests the change. Tested. |
-| Changed test scripts, runner config, `verify.json` or deleted tests need a person | Runner | Left out until `--accept-test-changes NNN`. It looks at known file names; edits **inside** a test file, such as removed assertions, are not detected: read them in the PR. Tested. |
-| Secrets and self-running files are not pushed unasked | `ccs-pr.mjs`, on your machine | Secrets in any commit block the push. Workflow, hook, editor and agent-settings files need `--accept-sensitive`; work the run did not accept needs `--accept-partial`. Tested. |
+| A changed component needs a test command | Runner | A lint or typecheck alone does not pass, and a root script does not cover a package with its own manifest (list it in `verify.json` if it really does). It checks that a command ran, not that it tests the change. Tested. |
+| Changed test scripts, runner config, `verify.json`, deleted tests or added `.only`/`.skip` need a person | Runner | Left out until `--accept-test-changes NNN`. It looks at known file names; edits **inside** a test file, such as removed assertions, are not detected: read them in the PR. Tested. |
+| Secrets and self-running files are not pushed unasked | `ccs-pr.mjs`, on your machine, compared with the base on GitHub | Secrets in any commit that would be pushed block it. Workflow, hook, editor and agent-settings files need `--accept-sensitive`; work the run did not accept needs `--accept-partial`. Tested. |
 | Unreadable task lines stop the feature | Runner and `ccs-lint` | A checkbox line that is not a task, or a task without `deps:`. Tested. |
 | A rejected commit is not ignored | Runner | The feature is left out with git's message. Hooks are never skipped. Tested. |
-| Outages do not count as failures | Runner | Retries after 1, 5 and 15 minutes, within `--until`. Recognised from the CLI's error text, so a new wording could be missed. Tested with a fake. |
+| Commits and pushes made in a session are scanned first | Bash guard | A command that stages and commits at once is judged on everything it could take; `git push` scans unpushed commits. A file written and committed by one command is only caught at push. Tested. |
+| Outages do not count as failures | Runner | Retries after 1, 5 and 15 minutes, within `--until`. Recognised from the CLI's error status and text. Tested with a fake; an invalid token was tried with the real CLI. |
 | Unattended permissions are not widened by your personal settings | Runner passes `--setting-sources project,local` | Add `--user-settings` to opt back in. Deny rules beat allow rules from any source regardless. |
 | Fresh context per task, per fix, per review | Runner (new `claude -p`, no `--resume`/`--continue`) | Tested. Reviews also pass `--no-session-persistence`. |
 | Reviewer never sees implementer notes | Runner: prompt excludes `specs/*/tasks/**`, review session denies `Read(**/specs/**/tasks/**)` | Deny rules on Read are best-effort for Grep/Glob. The prompt also forbids it. |
 | Status comes from files, exit codes and git, not the model | Runner | DONE needs: `VERDICT: PASS` + a new commit + clean tree + exit ok. Tested: "no commit" and "FAIL verdict" are FAILED. |
 | A suite with zero assertions is not PASS | `change-verifier` agent | **Instruction only** (agent prompt). The runner's gate checks exit codes, not assertion counts. |
-| Budget | `--max-budget-usd` per session (harness) + total budget (runner) | Cost figures are client-side estimates. A session can overshoot slightly before it is stopped. Tested: budget stop. |
+| Budget | `--max-budget-usd` per session (harness) + total budget (runner) | Cost figures are client-side estimates. A session can overshoot slightly before it is stopped. One that reports no cost is charged its cap. Tested: budget stop. |
 | Time box | Runner `--until`; per-task timeout with SIGINT, then SIGTERM, then SIGKILL of the process group | Tested: `SIGTERM` mid-task. Runs stop **starting** work at the deadline; a running task may finish up to its timeout. |
 | Retry caps and stop on repeated failure | Runner: 3 attempts per task, 2 review rounds, stop after 3 failures in a row | A timeout is not retried. |
 | A report always exists | Runner `finally` + signal handlers + `exit` handler | Tested: SIGTERM mid-task still produces the report. SIGKILL of the runner itself cannot be caught; the ledger is append-only, so `ccs-status-report` can rebuild the report afterwards. |

@@ -51,6 +51,8 @@ Try it without installing: `claude --plugin-dir plugins/ccs-core --plugin-dir pl
 | `/ccs-core:ccs` | Resume unfinished work, raise the PR for overnight work, or show status |
 | `/ccs-core:ccs T003 is done` | Check and tick a task only a person could do, so the tasks after it can run |
 | `/ccs-core:ccs why was 002 left out?` | Understand a blocked or left-out feature, record your decision, let the next run retry |
+| `/ccs-core:ccs address the PR comments` | Fix review feedback on the batch PR, with a failing test first |
+| `/ccs-core:ccs drop 002` (or `rebuild 002`) | Take a feature out of the batch; a copy is kept |
 | `/ccs-core:ccs-overnight` | After approving a feature: preflight, dry run and the command that starts a run |
 | `/ccs-core:ccs-status-report` | Rebuild the report of a run |
 
@@ -71,20 +73,36 @@ home folder or logins, and a network that reaches only `api.anthropic.com`, `reg
 `--egress host,host`). Branches and the report come back to your repo when it ends. Progress is copied out as it goes; if
 the run is cut off, the work saved so far is imported, or take it back with `--recover <run-id>`. Start Docker first, and give it a model
 credential: `ANTHROPIC_API_KEY`, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, set in the environment or in a
-private file passed with `--credential-file`. The image holds Node, git, python3, npm, pnpm and yarn; a project that needs
-other tools or services (Bun, Python packages, a database) needs its own additions to `container/Dockerfile`.
-`ccs-run.mjs` runs the same work directly on your machine, only if you pass `--allow-host`.
+private file passed with `--credential-file`. The image holds Node 22, git, python3, npm, pnpm and yarn, and a pinned
+Claude Code CLI. `ccs-run.mjs` runs the same work directly on your machine, only if you pass `--allow-host`.
+
+A project sets what it needs in `.claude/ccs-run.json`, committed so the whole team gets the same:
+
+```json
+{
+  "prepare": "pnpm exec prisma generate",
+  "egress": ["binaries.prisma.sh"],
+  "passEnv": ["TEST_*"],
+  "container": { "node": "24", "dockerfile": ".claude/ccs/Dockerfile" }
+}
+```
+
+`prepare` runs after the dependency install and before each gate; what it writes must be git-ignored. A project
+Dockerfile starts with `ARG CCS_BASE` and `FROM ${CCS_BASE}`. There is no database in the container.
 
 1. Approved specs are read from the base branch. A batch branch, `ccs/batch-<run-id>`, is cut from it.
 2. Features run one at a time, dependencies first. Each gets a `ccs/NNN-slug` branch and worktree cut from the batch, so it
    can use the code of the features before it.
-3. A feature joins the batch when every task that does not need a person is done, every changed component has a test command
-   and its tests pass, it did not change how code is tested, and the review is APPROVED.
+3. A feature joins the batch when every task that does not need a person is done, every changed component has its own test
+   command and its tests pass, it did not change how code is tested (including adding `.only` or `.skip`), and the review
+   is APPROVED. A package with its own `package.json` is not covered by a root script such as `pnpm -r test`.
    If the approval still has MEDIUM findings, one fix round is tried; it is kept only if the checks pass and a new review
    approves, otherwise the approved version stays. Open findings are listed in the report and the PR.
    Otherwise it stays on its own local branch, the report says why, and features that depend on it are skipped.
 4. Nothing is pushed. In the morning `/ccs-core:ccs` shows the batch and, when you confirm, pushes it and opens one PR. It
-   refuses to push secrets, and asks you separately about workflow, hook and agent-settings files.
+   compares against the base branch on GitHub, so local commits that travel with the PR are listed and checked too. It
+   refuses to push secrets, and asks you separately about workflow, hook and agent-settings files. Commits a colleague
+   pushed to the batch are taken in first.
 5. Until that PR is in the base branch, later runs keep adding to the same batch.
 
 **Why one PR.** A PR per feature meant a dependent feature had to wait for a merge, and each PR ran your GitHub Actions on
@@ -110,7 +128,7 @@ merge a plain pull conflicts on `tasks.md`; use `git pull --no-rebase -X theirs`
 | `--new-batch` | Starts a new batch from base, leaving the old one in place | off |
 | `--dry-run` | Shows what would run; spends nothing | off |
 | `--accept-test-changes 001` | Accepts that this feature changed test scripts or settings, or deleted tests, after you looked | off |
-| `--model M`, `--review-model M` | Models for the work and the review | Claude's default; review follows `--model` |
+| `--model M`, `--review-model M` | Models for the work and the review | Claude's default; review uses the model named in `agents/pr-reviewer.md` (Opus) |
 | `--reviewer auto\|claude\|codex` | Who reviews | `auto`: Codex if installed |
 
 A rate limit or API outage is waited out (1, 5, then 15 minutes) and does not count against a task. An account usage limit,
@@ -120,7 +138,8 @@ Less common: `--repo`, `--outage-waits`, `--no-install`, `--plugin-dir`, `--no-a
 `--run-id`. `--no-pr` is still accepted and does nothing.
 
 `--budget-usd` exists because nobody is watching: a task can be tried three times, then reviewed and fixed. Costs are
-client-side estimates, so a run can go slightly over.
+client-side estimates, so a run can go slightly over. A session that is cut off reports no cost and is charged its whole
+budget; a task that hits its own cap is not retried.
 
 Read [`docs/PIPELINE.md`](docs/PIPELINE.md) before your first spec: **acceptance-criteria quality decides everything
 downstream.** Read [`docs/AUTONOMY.md`](docs/AUTONOMY.md) before your first unattended run: it lists each guardrail,
@@ -128,7 +147,11 @@ what enforces it, and which ones are only instructions.
 
 ## Working as a team
 
-- **One run owner per repository.** The batch and the run ledger live on the machine that ran them.
+- **One run owner per repository.** The batch and the run ledger live on the machine that ran them. Colleagues can push
+  fixes to the batch branch; they are merged in before the next run or push.
+- **Use the same version.** Install from the same marketplace source and tag, and check `/plugin` when behaviour differs.
+- **If the base branch only takes PRs,** approved specs still have to reach it: commit them on a branch, merge that PR,
+  pull, then run. Specs left unpushed travel with the batch PR and are listed in it.
 - **Merge approved specs before a run.** Pull the base branch first, and push new specs soon: feature numbers are checked
   against what you have fetched, not against a colleague's unpushed work.
 - **Protect the base branch on GitHub:** require a pull request, required CI checks and at least one human approval. The
@@ -149,12 +172,12 @@ per-task status/attempts/verdict/time/cost/commit, error excerpts, what is unpro
 
 ## Status: what is verified and what is not
 
-**Verified (automated, in `tests/`):** 76 node tests and 58 hook cases (`node --test tests/*.test.mjs`,
-`/bin/bash tests/hooks.sh`), covering the tasks parser and linter, report rendering (including injection and truncated ledgers),
-and the runner and PR script against a fake `claude`/`gh` with real git: isolation, retries, BLOCKED, budget stop, SIGTERM,
-dry run, unapproved specs, the fix loop (review and gate), the run lock, environment filtering, pack discovery, test-setting changes, outages, the host side of contained runs
-and the proxy, batch inclusion and dependencies, re-runs before and after a squash merge, base
-conflicts, and that a run never pushes.
+**Verified (automated, in `tests/`):** 94 node tests and 79 hook cases (`node --test tests/*.test.mjs`,
+`/bin/bash tests/hooks.sh`), with a fake `claude`, `gh` and `docker` around real git.
+
+**Verified with the real model (2026-12-28, one pilot):** a small Express API, four unattended tasks in the container, all
+done at the first attempt, review approved, one PR raised from the batch. About $2.18 of estimated cost. The review found a
+real bug that it rated MEDIUM; the changes since then (finding visibility, a MEDIUM fix round) have only run with a fake.
 
 **Verified once by hand in real Docker (macOS, Docker 29):** isolation probes run as hostile test code (no direct network,
 no host files or extra variables, unlisted and fronted hosts refused), pnpm and Yarn 4 installs through the proxy,
@@ -164,15 +187,16 @@ Vitest with supertest in the gate, and stop, Ctrl-C, container kill and `--recov
 evidence, a fresh-session review that stayed out of the implementer's notes, `main` untouched, plugin hooks firing headless
 (audit-log `DENY` entry from the Bash guard). All four plugins pass `claude plugin validate`.
 
+**Verified once by hand in real Docker with a fake model (2026-12-29):** a pnpm monorepo with a package that has no tests
+(held back), a project Dockerfile on Node 24, `prepare`, an extra allowed host with another one blocked, and an invalid
+token stopping the run.
+
 **Not verified yet:**
-- A contained run **on Linux**, and with the **real model** (the real CLI was only checked to start and reach the API with an
-  invalid key).
-- The `/ccs-core:ccs` router and the runner's prompt-file sessions against the **real model** (tested only with a fake `claude`).
-- A run against a real **TypeScript monorepo** (pnpm, Vitest, React, Expo). The stack packs are written from convention, not exercised.
-- A real **GitHub push and PR** from `ccs-pr.mjs` (`gh` is faked in tests). Do the first one on a throwaway repo.
-- The **Codex reviewer** path (Codex was not installed here; flags are unconfirmed and it falls back to Claude).
-- A real run with marketplace-installed packs, and the **launchd** template (never loaded).
-- Multi-feature and long runs; parallel tasks (not implemented).
+- A contained run **on Linux**. The CI workflow runs the tests there, not Docker.
+- The `/ccs-core:ccs` router, `pr-feedback.md` and `drop.md` as the model follows them.
+- A real-model run against a **TypeScript monorepo** with React or Expo, a database, several features, or a failure path.
+- The stack packs are written from convention, not exercised.
+- The **Codex reviewer** path, marketplace-installed packs in a real run, and the **launchd** template.
 
 ## Known limits
 
@@ -182,7 +206,8 @@ evidence, a fresh-session review that stayed out of the implementer's notes, `ma
 - A batch is one PR: you cannot merge one of its features without the others.
 - Code in a contained run can still read the model credential and the repo, and reach the allowed hosts. It runs as the
   same user as the runner, so it could also forge the ledger or the batch: **treat a batch as unreviewed until you read it.**
-- Packages that need a sibling built first (`dist`) need that build inside their test command; the gate runs no build step.
+- Packages that need a sibling built first (`dist`) need that build in `prepare` or in their test command.
+- There is no database in the container: repository code, migrations and SQL only meet fakes. The PR says so.
 - A run uses your local base branch and does not fetch. Pull it after merging, or the next run keeps adding to the old batch.
 - Compound shell commands (`a; b`) do not match allow rules and are denied. See `docs/AUTONOMY.md`.
 

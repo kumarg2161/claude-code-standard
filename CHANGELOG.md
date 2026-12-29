@@ -5,6 +5,18 @@ versions follow [SemVer](https://semver.org/). All four plugins share one versio
 
 ## [Unreleased]
 
+### Production-readiness review (breaking)
+- The PR script compares with the base branch on GitHub, so unpushed local commits are scanned and listed. It takes in
+  commits others pushed to the batch first. The commit guard covers `git add && git commit` and `commit -a`, and scans on push.
+- A package with its own manifest needs its own test command; added `.only`/`.skip` needs acceptance; gates run with `CI=1`.
+- The review uses the model its agent file names (Opus) unless `--review-model` is given. Bold severities count.
+- Login, payment and data-deletion wording is no longer `auto` without a written reason.
+- A review that asked for changes is fixed on the next run; failed attempts keep a patch; an expired token stops the run.
+- New: PR feedback and drop/redo steps, `bin/ccs-drop.mjs`, and `container`, `egress` and `prepare` settings in
+  `.claude/ccs-run.json`. The CLI version in the image is pinned.
+- A run where every task failed exits non-zero. A session with no reported cost is charged its cap.
+- The Bash guard allows local requests, `.env.example` and deleting `node_modules`, `dist` or `coverage`.
+
 ### After the first pilot
 - Open review findings are listed in the report and the PR description.
 - An approved feature with MEDIUM findings gets one fix round, kept only if the checks pass and it is approved again.
