@@ -136,6 +136,14 @@ while IFS= read -r RAW; do
       deny "DELETE without a WHERE clause."
   fi
 
+  # Commands that wipe or reshape whatever DATABASE_URL points at. Matched only where the segment runs the tool,
+  # so a commit message or a grep that mentions them passes. A package.json script that wraps one is not seen.
+  RUNS='^([a-z_][a-z0-9_]*=[^[:space:]]*[[:space:]]+)*((npx|bunx|pnpm|npm|yarn|bun)([[:space:]]+[^[:space:]]+)*[[:space:]]+)?([^[:space:]]*/)?'
+  has "${RUNS}prisma[[:space:]].*(migrate[[:space:]]+reset|db[[:space:]]+push)" "$s" &&
+    deny "prisma migrate reset / db push can destroy data. Run it yourself against the database you mean."
+  has "${RUNS}drizzle-kit[[:space:]].*(push|drop)" "$s" &&
+    deny "drizzle-kit push/drop can destroy data. Run it yourself against the database you mean."
+
   # ---- cloud / infra
   has '^terraform[[:space:]]+destroy' "$s" && deny "terraform destroy is not allowed."
   has '^terraform[[:space:]]+apply' "$s" && ask "terraform apply mutates real infrastructure."
@@ -164,7 +172,7 @@ while IFS= read -r RAW; do
     scan="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/hooks/scan-secrets.sh"
     if [ -x "$scan" ]; then
       if out=$("$scan" staged 2>&1); then :; else
-        deny "Potential secret in staged changes:${out:+ $out}"
+        deny "Potential secret in staged changes (if a line is a false positive, add 'pragma: allowlist secret' to it):${out:+ $out}"
       fi
     fi
   fi

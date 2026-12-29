@@ -1,37 +1,47 @@
 # The spec-driven workflow
 
-One human gate, then machines. You write and approve a spec. Everything after the gate is mechanical,
+One command to type. You answer questions, check the spec, approve once, and everything after that is mechanical,
 which is why the spec carries all the weight.
 
 ```
- /ccs-core:ccs-init              once per repo: constitution, verify config, git excludes
- /ccs-core:ccs-specify <idea>    specs/NNN-slug/spec.md      what and why, never how
- /ccs-core:ccs-clarify           <= 5 questions, answers written back into the spec
- /ccs-core:ccs-plan              plan.md, research.md, data-model.md, contracts/, quickstart.md
- /ccs-core:ccs-tasks             tasks.md  (ordered, each with observable ACs + autonomy flag)
- /ccs-core:ccs-analyze           read-only consistency check -> analysis.md  VERDICT: READY | NOT-READY
- /ccs-core:ccs-approve           THE gate: marks APPROVED, commits the specs locally (never pushes)
-        │
-        ▼
+ /ccs-core:ccs <what you want>   sets the repo up on first use, then:
+        spec.md                  what and why, never how
+        questions                <= 5, answers written back into the spec      <- you answer
+        spec check                                                             <- you confirm
+        plan.md, research.md, data-model.md, contracts/, quickstart.md
+        tasks.md                 ordered, each with observable ACs + autonomy flag
+        analysis.md              consistency check, VERDICT: READY | NOT-READY
+        final approval           marks APPROVED, commits the specs locally     <- you approve
+        |
+        v
  /ccs-core:ccs-overnight         preflight + dry run + prints the command (does not start it)
- node .../bin/ccs-run.mjs ...    unattended: tasks -> review -> fix -> PR, always writes the report
-        │
-        ▼
- ccs-reports/latest.html         what was done, what failed, what a human must decide
+ node .../bin/ccs-run.mjs ...    unattended: tasks -> review -> fix -> local batch branch, always writes the report
+        |
+        v
+ ccs-reports/latest.html         what was done, what was left out, what a human must decide
+        |
+        v
+ /ccs-core:ccs                   shows the batch; you confirm -> one PR; you review and merge
 ```
 
-Commands are namespaced by Claude Code as `/ccs-core:<name>`. The stack packs add `ccs-backend-ts`,
-`ccs-web-react` and `ccs-mobile-rn` skills and an init command each.
+`/ccs-core:ccs` with no text resumes unfinished work, or shows status if there is none. To amend the constitution, say so:
+`/ccs-core:ccs add a rule that ...`. The step instructions are in `plugins/ccs-core/skills/ccs/steps/`.
+
+## Features that depend on each other
+
+`spec.md` has a `- **Depends on:**` line: `none`, or the numbers of features whose code this one needs (`001, 002`). The runner
+builds those first and on top of each other, in the same batch, so there is no waiting for a merge. `ccs-lint` rejects unknown
+numbers and cycles. See `AUTONOMY.md` for what happens when a dependency fails.
 
 ## Where things live
 
 | Path | Tracked? | What |
 |---|---|---|
-| `.specify/memory/constitution.md` | yes | The rules every plan is checked against. Amend with `/ccs-core:ccs-constitution`. |
+| `.specify/memory/constitution.md` | yes | The rules every plan is checked against. Amend by asking `/ccs-core:ccs`. |
 | `specs/NNN-slug/spec.md, plan.md, tasks.md, contracts/` | **yes** | The product's source of truth. Travels with the PR. |
 | `specs/NNN-slug/tasks/Txxx/01-plan.md ... 04-verification.md` | yes | Per-task evidence: plan, red-first test plan, review, verdict. |
 | `specs/NNN-slug/review/pr-review-roundN.md` | yes | The independent pre-PR review. |
-| `.ccs/` | no (git-excluded) | Scratch: active pointer, worktrees, run ledgers, logs. |
+| `.ccs/` | no (git-excluded) | Scratch: active pointer, worktrees, `batch.json` (current batch), run ledgers, logs. |
 | `ccs-reports/` | no (git-excluded) | Generated HTML reports. Never in a PR. |
 | `.claude/verify.json` | yes | Only needed when `detect-verify.sh` cannot find your test commands. |
 | `.claude/ccs-run.json` | yes | Optional: `{"allow":[...],"deny":[...]}` extra permission rules for runs. |
@@ -74,20 +84,17 @@ verdict out, and the verdict looks identical either way.
 Read the **Assumptions** in `spec.md` and `plan.md` before approving. A wrong assumption survives every later stage
 and passes verification, because the tests were generated from the same assumption.
 
-## One task, interactively (and ad-hoc work)
+## Small fixes
 
-The single-task pipeline from earlier versions still exists for work that is not part of a feature spec:
+A change that touches a few files, adds no contract and needs no user story skips the spec:
 
-| Situation | Use |
-|---|---|
-| Ad-hoc bug fix or small enhancement | `/ccs-core:ccs-work <description>` (plan -> gate -> testplan -> implement -> review -> verify) |
-| Think about the approach first | `/ccs-core:ccs-task-plan <description>`, then stop |
-| Plan already approved | `/ccs-core:ccs-testplan`, then `/ccs-core:ccs-implement` |
-| You wrote the code, grade it against a plan | `/ccs-core:ccs-review` |
-| Fresh verdict on the existing plan | `/ccs-core:ccs-verify` |
-| Parked or superseded | `/ccs-core:ccs-work-abandon` |
+```
+/ccs-core:ccs <the bug or change>    short plan -> you approve -> failing test -> change -> review -> verify
+```
 
-Ad-hoc work is stored in `specs/adhoc/<slug>/`. If you cannot write two acceptance criteria for a change, it does not need a plan.
+The router says which route it chose. Start the text with `small:` or `feature:` to decide yourself. You can also name one
+task from a feature's `tasks.md` (`001-signup T004`). Changes are left uncommitted for you. To park the work, ask
+`/ccs-core:ccs` to abandon it. Ad-hoc work is stored in `specs/adhoc/<slug>/`, and overnight runs ignore it.
 
 ## Why review and verify are isolated
 
@@ -101,7 +108,7 @@ assertions is `BLOCKED`, not `PASS`; `MANUAL` checks are `UNPROVEN`, never `PASS
 **Red-first for bugs.** The failing test must exist and fail before the fix, with its output pasted into `02-test-plan.md`.
 If the check passes before any change, the plan's root cause is wrong and the work stops.
 
-In a feature run there is a **second, feature-level review** before the PR, by a fresh session (or Codex), that sees only the
+In a feature run there is a **second, feature-level review** before a feature joins the batch, by a fresh session (or Codex), that sees only the
 spec, plan, contracts, constitution and the diff.
 
 ## Verdicts

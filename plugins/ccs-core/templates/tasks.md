@@ -17,7 +17,7 @@ Tags     [US1]  user story it serves ([setup]/[found]/[polish] outside stories)
          [P]    may run in parallel with other [P] tasks (different files, no dependency)
 Fields   deps:      task ids that must be DONE first, or "none"
          autonomy:  auto | human. A human task carries "(reason: ...)" and is skipped overnight.
-Status   - [ ] pending   - [x] done (set by the runner/verify, never by hand mid-run)
+Status   - [ ] pending   - [x] done (set by the runner; for a human task, by telling /ccs-core:ccs it is done)
 Every task has >=1 AC, and at least one negative AC per user story.
 Tests are NOT separate tasks. Each task writes its own failing test FIRST, then the code (red-first,
 evidence recorded in 02-test-plan.md), because a task that only adds red tests can never verify PASS.
@@ -28,7 +28,7 @@ Each task must leave the whole suite green and be independently committable.
 
 - [ ] T001 [setup] [shared] Scaffold workspace packages and scripts
       AC: AC-1.1 `pnpm -r typecheck` exits 0 | check: pnpm -r typecheck
-      deps: none        autonomy: auto
+      deps: none        autonomy: human (reason: installs dependencies, which unattended runs cannot do)
 
 ## Phase 2: Foundational (blocks every user story)
 
@@ -53,4 +53,4 @@ Each task must leave the whole suite green and be independently committable.
 
 ## Not automatable (human)
 
-<!-- Every `autonomy: human` task and why. /ccs-core:ccs-analyze checks this list matches the tasks above. -->
+<!-- Every `autonomy: human` task and why. The analyze step checks this list matches the tasks above. -->

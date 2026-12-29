@@ -6,11 +6,10 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const dur = ms => { if (!ms) return '0s'; const s = Math.round(ms / 1000); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
   return h ? `${h}h ${m}m` : m ? `${m}m ${r}s` : `${r}s`; };
 const usd = n => `$${(n || 0).toFixed(2)}`;
-const when = iso => iso ? new Date(iso).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC') : '';
-const safeUrl = u => (/^https?:\/\//.test(u || '') ? u : null);
+const when = iso => iso && !Number.isNaN(Date.parse(iso)) ? new Date(iso).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC') : '';
 
 const STATUS_LABEL = { DONE: 'Done', FAILED: 'Failed', BLOCKED: 'Blocked', 'SKIPPED-HUMAN': 'Human task', 'NOT-STARTED': 'Not started',
-  'ALREADY-DONE': 'Already done', PENDING: 'Pending', RUNNING: 'Incomplete' };
+  'ALREADY-DONE': 'Already done', 'IN-BATCH': 'In batch', 'LEFT-OUT': 'Left out', MERGED: 'Merged', PENDING: 'Pending', RUNNING: 'Incomplete' };
 const badge = s => `<span class="b b-${esc(String(s).toLowerCase())}">${esc(STATUS_LABEL[s] || s)}</span>`;
 
 const CSS = `
@@ -24,8 +23,8 @@ table{width:100%;border-collapse:collapse;font-size:13.5px;margin:6px 0 4px}th,t
 .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.mono,code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
 pre{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;margin:6px 0}
 .b{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
-.b-done,.b-approved,.b-pass{background:var(--okbg);color:var(--ok)}.b-failed,.b-changes-required,.b-fail{background:var(--badbg);color:var(--bad)}
-.b-blocked,.b-skipped-human,.b-draft,.b-incomplete,.b-skipped{background:var(--warnbg);color:var(--warn)}.b-not-started,.b-already-done,.b-pending,.b-none{background:var(--neubg);color:var(--neu)}.b-running,.b-ready{background:var(--infobg);color:var(--info)}
+.b-done,.b-approved,.b-pass,.b-in-batch,.b-merged{background:var(--okbg);color:var(--ok)}.b-failed,.b-changes-required,.b-fail{background:var(--badbg);color:var(--bad)}
+.b-blocked,.b-skipped-human,.b-left-out,.b-incomplete,.b-skipped{background:var(--warnbg);color:var(--warn)}.b-not-started,.b-already-done,.b-pending,.b-none{background:var(--neubg);color:var(--neu)}.b-running{background:var(--infobg);color:var(--info)}
 .kv{display:grid;grid-template-columns:max-content 1fr;gap:4px 18px;margin:6px 0}.kv dt{color:var(--mut)}.kv dd{margin:0}
 .fh{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.note{color:var(--mut);font-size:13px}ul.act{padding-left:20px}a{color:var(--info)}
 details{margin:4px 0}summary{cursor:pointer;color:var(--mut)}footer{margin-top:40px;color:var(--mut);font-size:12.5px;border-top:1px solid var(--line);padding-top:12px}
@@ -48,7 +47,8 @@ ${verdictBanner}
 <dt>Spend</dt><dd>${esc(usd(run.spentUsd))}${run.budgetUsd != null ? ` of ${esc(usd(run.budgetUsd))} budget` : ''} <span class="note">(client-side estimate)</span></dd>
 <dt>Window</dt><dd>${run.until ? `until ${esc(when(run.until))}` : 'no end time set'}</dd>
 <dt>Base branch</dt><dd class="mono">${esc(run.base || '')}</dd>
-<dt>Mode</dt><dd>${run.dryRun ? 'dry run (no agent sessions)' : 'live'}${run.noPr ? ' · PRs disabled' : ''}</dd>
+<dt>Batch branch</dt><dd class="mono">${esc(run.batch || 'none')}</dd>
+<dt>Mode</dt><dd>${run.dryRun ? 'dry run (no agent sessions)' : 'live'}</dd>
 <dt>Independent reviewer</dt><dd>${esc(run.reviewer || 'none ran')}</dd>
 <dt>Claude Code</dt><dd class="mono">${esc(run.claudeVersion || '')}</dd>
 </dl>`;
@@ -56,9 +56,6 @@ ${verdictBanner}
   const tiles = `<h2>Summary</h2><div class="grid">${tile(counts.DONE, 'Done')}${tile(counts.FAILED, 'Failed')}${tile(counts.BLOCKED, 'Blocked')}${tile(counts['SKIPPED-HUMAN'], 'Human tasks')}${tile(counts['NOT-STARTED'], 'Not started')}${tile(counts['ALREADY-DONE'], 'Already done')}${tile(total, 'Tasks in scope')}${tile(s.features.length, 'Features')}</div>`;
 
   const featureHtml = s.features.map(f => {
-    const pr = f.pr;
-    const prCell = pr?.url ? `<a href="${esc(safeUrl(pr.url) || '#')}">${esc(pr.url)}</a> ${badge(pr.draft ? 'DRAFT' : 'READY')}${pr.labels?.length ? ` <span class="note">labels: ${esc(pr.labels.join(', '))}</span>` : ''}`
-      : pr?.skipped ? `<span class="note">not created: ${esc(pr.skipped)}</span>` : pr?.error ? `<span class="note">failed: ${esc(pr.error)}</span>` : '<span class="note">none</span>';
     const rev = f.reviews.length ? f.reviews.map(r => `<tr><td>${esc(r.round)}</td><td>${esc(r.reviewer)}</td><td>${badge(r.verdict || 'NONE')}</td>
 <td class="num">${esc(r.counts.CRITICAL ?? 0)}</td><td class="num">${esc(r.counts.HIGH ?? 0)}</td><td class="num">${esc(r.counts.MEDIUM ?? 0)}</td><td class="num">${esc(r.counts.LOW ?? 0)}</td>
 <td class="mono">${esc(r.artifact || '')}${r.note ? ` <span class="note">${esc(r.note)}</span>` : ''}</td></tr>`).join('')
@@ -68,9 +65,9 @@ ${verdictBanner}
 <td class="num">${esc(t.attempts.length)}</td><td>${t.verdict ? badge(t.verdict) : ''}</td><td class="num">${esc(dur(t.durationMs))}</td><td class="num">${esc(usd(t.costUsd))}</td><td class="mono">${esc((t.commit || '').slice(0, 9))}</td></tr>
 ${t.reason && !['DONE', 'ALREADY-DONE'].includes(t.status) ? `<tr><td></td><td colspan="9" class="note">${esc(t.reason)}</td></tr>` : ''}`).join('');
     return `<h2>Feature ${esc(f.feature)} ${badge(f.status === 'RUNNING' ? 'INCOMPLETE' : f.status)}</h2>
-<dl class="kv"><dt>Branch</dt><dd class="mono">${esc(f.branch || '')}</dd><dt>Pull request</dt><dd>${prCell}</dd>${f.skippedReason ? `<dt>Skipped</dt><dd>${esc(f.skippedReason)}</dd>` : ''}${f.error ? `<dt>Error</dt><dd>${esc(f.error)}</dd>` : ''}</dl>
+<dl class="kv"><dt>Branch</dt><dd class="mono">${esc(f.branch || '')}</dd>${f.reason ? `<dt>Why left out</dt><dd>${esc(f.reason)}</dd>` : ''}${f.skippedReason ? `<dt>Skipped</dt><dd>${esc(f.skippedReason)}</dd>` : ''}${f.error ? `<dt>Error</dt><dd>${esc(f.error)}</dd>` : ''}</dl>
 <h3>Tasks</h3><table><thead><tr><th>ID</th><th>Story</th><th>Comp.</th><th>Task</th><th>Status</th><th class="num">Tries</th><th>Verdict</th><th class="num">Time</th><th class="num">Cost</th><th>Commit</th></tr></thead><tbody>${rows || '<tr><td colspan="10" class="note">No tasks.</td></tr>'}</tbody></table>
-<h3>Independent review</h3><table><thead><tr><th>Round</th><th>Reviewer</th><th>Verdict</th><th class="num">Crit</th><th class="num">High</th><th class="num">Med</th><th class="num">Low</th><th>Artifact</th></tr></thead><tbody>${rev}</tbody></table>${gate}`;
+<h3>Independent review</h3><table><thead><tr><th>Round</th><th>Reviewer</th><th>Verdict</th><th class="num">Crit</th><th class="num">High</th><th class="num">Med</th><th class="num">Low</th><th>Artifact</th></tr></thead><tbody>${rev}</tbody></table>${gate}${f.notes.length ? `<h3>Notes from fix sessions</h3><ul>${f.notes.map(n => `<li><strong>${esc(n.kind)} ${esc(n.id)}</strong> ${esc(n.text)}</li>`).join('')}</ul>` : ''}`;
   }).join('');
 
   const errTasks = s.features.flatMap(f => f.tasks.filter(t => t.error && ['FAILED', 'BLOCKED'].includes(t.status)).map(t => ({ f, t })));

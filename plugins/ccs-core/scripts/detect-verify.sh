@@ -57,50 +57,16 @@ fi
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 cd "$ROOT" 2>/dev/null || exit 0
 
-# ---------------------------------------------------------------- 2. repo override
-CFG="$ROOT/.claude/verify.json"
-if [ -f "$CFG" ] && command -v python3 >/dev/null 2>&1; then
-  OUT=$(python3 -c '
-import sys, json
-try:
-    d = json.load(open(sys.argv[1]))
-except Exception:
-    sys.exit(1)
-rows = []
-comps = d.get("components")
-if isinstance(comps, list) and comps:
-    for c in comps:
-        if not isinstance(c, dict):
-            continue
-        dr = c.get("dir", ".") or "."
-        st = c.get("stack", "custom") or "custom"
-        for kind in ("suite", "typecheck", "lint", "test"):
-            v = c.get(kind)
-            if isinstance(v, str) and v.strip():
-                rows.append(dr + "\t" + st + "\t" + kind + "\t" + v)
-else:
-    for kind in ("suite", "typecheck", "lint", "test"):
-        v = d.get(kind)
-        if isinstance(v, str) and v.strip():
-            rows.append(".\tcustom\t" + kind + "\t" + v)
-if not rows:
-    sys.exit(1)
-print("\n".join(rows))' "$CFG" 2>/dev/null)
-  if [ -n "$OUT" ]; then
-    printf '%s\n' "$OUT"
-    echo "SOURCE=.claude/verify.json"
-    exit 0
-  fi
-fi
-
 # ---------------------------------------------------------------- 3. auto-detect
+autodetect() {
 find_manifests() { # $1 = manifest filename -> dirs, "." first if present
   [ -f "./$1" ] && echo "."
-  find . -mindepth 2 -maxdepth 3 \
+  # No -mindepth: find would then not apply -prune to ./node_modules itself.
+  find . -maxdepth 3 \
     \( -name node_modules -o -name .venv -o -name venv -o -name .git -o -name dist \
        -o -name build -o -name target -o -name .next -o -name __pycache__ \
        -o -name .tox -o -name site-packages \) -prune \
-    -o -name "$1" -type f -print 2>/dev/null \
+    -o -name "$1" -type f ! -path "./$1" -print 2>/dev/null \
     | sed "s|^\./||; s|/$1\$||" | sort -u
 }
 
@@ -192,8 +158,47 @@ fi
 
 if [ "$FOUND" -eq 0 ]; then
   echo "UNKNOWN"
-  exit 0
+  return 0
 fi
 
 echo "SOURCE=auto-detected"
+}
+
+# ---------------------------------------------------------------- 2. repo override
+# A "components" entry is authoritative for its own folder; folders it does not list are still auto-detected.
+# The flat form replaces detection altogether.
+CFG="$ROOT/.claude/verify.json"
+if [ -f "$CFG" ] && command -v python3 >/dev/null 2>&1; then
+  OUT=$(autodetect | python3 -c '
+import sys, json
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(1)
+rows, listed = [], set()
+comps = d.get("components")
+partial = isinstance(comps, list) and bool(comps)
+for c in (comps if partial else [d]):
+    if not isinstance(c, dict):
+        continue
+    dr = (c.get("dir", ".") or ".") if partial else "."
+    st = (c.get("stack", "custom") or "custom") if partial else "custom"
+    for kind in ("suite", "typecheck", "lint", "test"):
+        v = c.get(kind)
+        if isinstance(v, str) and v.strip():
+            rows.append(dr + "\t" + st + "\t" + kind + "\t" + v)
+            listed.add(dr)
+if not rows:
+    sys.exit(1)
+if partial:
+    rows += [l for l in sys.stdin.read().splitlines() if l.count("\t") == 3 and l.split("\t")[0] not in listed]
+print("\n".join(rows))' "$CFG" 2>/dev/null)
+  if [ -n "$OUT" ]; then
+    printf '%s\n' "$OUT"
+    echo "SOURCE=.claude/verify.json"
+    exit 0
+  fi
+fi
+
+autodetect
 exit 0

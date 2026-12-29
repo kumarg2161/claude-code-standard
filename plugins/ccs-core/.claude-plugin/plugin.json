@@ -1,7 +1,7 @@
 {
   "name": "ccs-core",
   "version": "0.1.2",
-  "description": "Spec-driven workflow (constitution, specify, clarify, plan, tasks, analyze, approve), single-task pipeline (testplan, implement, review, verify), autonomous time-boxed runs with independent review and PR, HTML status reports, and safety hooks.",
+  "description": "One-command spec-driven workflow for features and small fixes, autonomous time-boxed runs with independent review, one batched PR you raise, HTML status reports, and safety hooks.",
   "author": {
     "name": "Ganesh Kumar S"
   },

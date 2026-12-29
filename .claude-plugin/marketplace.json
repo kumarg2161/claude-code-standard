@@ -10,7 +10,7 @@
     {
       "name": "ccs-core",
       "source": "./plugins/ccs-core",
-      "description": "Spec workflow, autonomous run cycle, independent review, PR and HTML status report, plus safety hooks. Stack-agnostic."
+      "description": "One-command spec workflow, autonomous run cycle, independent review, one batched PR you raise, HTML status report, plus safety hooks. Stack-agnostic."
     },
     {
       "name": "ccs-backend-ts",

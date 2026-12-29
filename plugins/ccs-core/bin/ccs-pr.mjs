@@ -1,0 +1,94 @@
+#!/usr/bin/env node
+// Raise ONE pull request for the batch branch that overnight runs built. Run by a person (or /ccs after they confirm).
+//   node ccs-pr.mjs [--repo <root>] [--summary] [--accept-sensitive]
+// Pushing can already start workflows, so changes to files that run on their own need a person first.
+// --summary prints what would be raised and changes nothing. Never force-pushes, never merges.
+import { writeFileSync } from 'node:fs';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as G from './lib/git.mjs';
+import { run, tail } from './lib/proc.mjs';
+import { readState, pendingFeatures } from './lib/batch.mjs';
+
+const die = (msg, code = 1) => { console.error(msg); process.exit(code); };
+
+const SCAN = resolve(dirname(fileURLToPath(import.meta.url)), '../hooks/scan-secrets.sh');
+// Files that can execute, or steer an agent, merely by being pushed or checked out.
+const SENSITIVE = /(^|\/)(\.github|\.claude|\.husky|\.vscode|\.devcontainer)\/|(^|\/)(\.mcp\.json|\.npmrc|\.yarnrc\.yml|\.pnpmfile\.cjs|CLAUDE\.md|AGENTS\.md|lefthook\.yml|\.gitmodules)$/;
+
+async function sensitive(repo, base, branch) {
+  const r = await G.git(repo, ['-c', 'core.quotePath=false', 'log', '--format=', '--name-only', '--no-renames', `${base}..${branch}`]);
+  if (r.code !== 0) die(`could not list what ${branch} changes: ${tail(r.stderr, 3)}`);
+  // .claude/verify.json and ccs-run.json are the toolkit's own, and the gate already holds changes to the first.
+  return [...new Set(r.stdout.split('\n').filter(f => SENSITIVE.test(f)))].sort();
+}
+
+async function describe(repo, state, features) {
+  const titles = [], sections = [];
+  for (const { feature, tasks } of features) {
+    const spec = await G.showFile(repo, state.branch, `specs/${feature}/spec.md`) || '';
+    const title = (spec.match(/^# Feature Spec:\s*(.+)$/m) || [, feature])[1].trim();
+    titles.push(title);
+    const reviews = (await G.gitOut(repo, ['ls-tree', '--name-only', state.branch, `specs/${feature}/review/`]) || '').split('\n').filter(Boolean).sort();
+    const human = tasks.filter(t => !t.done);
+    sections.push([`## ${title} (\`specs/${feature}\`)`, '', ...tasks.map(t => `- [${t.done ? 'x' : ' '}] ${t.id} ${t.title}`),
+      ...(human.length ? ['', `**Left for a person:** ${human.map(t => `${t.id}${t.reason ? ` (${t.reason})` : ''}`).join(', ')}`] : []),
+      ...(reviews.length ? ['', `Independent review: \`${reviews.at(-1)}\``] : [])].join('\n'));
+  }
+  const included = new Set(features.map(f => f.feature));
+  const leftOut = Object.entries(state.leftOut || {}).filter(([f]) => !included.has(f));
+  const title = titles.length === 1 ? titles[0] : `Overnight batch: ${titles.join(', ')}`;
+  const body = [`Built by unattended runs on \`${state.branch}\`. Each feature passed its tests and an independent review by a fresh session.`,
+    ...sections,
+    ...(leftOut.length ? [`## Not in this PR\n\n${leftOut.map(([f, why]) => `- \`${f}\`: ${why}`).join('\n')}`] : [])].join('\n\n');
+  return { title: title.length > 200 ? `${title.slice(0, 197)}...` : title, body };
+}
+
+// Approved specs are committed locally, so how the PR is merged decides whether the next pull of base is clean.
+const tip = base => console.log(`Merge it with a merge commit if you can, then pull ${base}. After a squash merge use: git pull --no-rebase -X theirs`);
+
+async function main() {
+  const a = process.argv.slice(2);
+  const i = a.indexOf('--repo');
+  const repo = await G.toplevel(resolve(i >= 0 ? a[i + 1] : process.cwd()));
+  if (!repo) die('not inside a git repository', 2);
+  const state = readState(repo);
+  const waiting = state && await G.branchExists(repo, state.branch) ? await pendingFeatures(repo, state.base, state.branch) : [];
+  if (!waiting.length) { console.log('No batch is waiting for a PR.'); return; }
+  const { branch, base } = state;
+  if (!branch.startsWith('ccs/batch-') || branch === base) die(`refusing to push ${branch}: only ccs/batch-* branches`);
+  const described = await describe(repo, state, waiting);
+  const { title } = described;
+  const risky = await sensitive(repo, base, branch);
+  const body = risky.length ? `${described.body}\n\n## Check these first\n\nFiles that can run or steer tools by themselves:\n${risky.map(f => `- \`${f}\``).join('\n')}` : described.body;
+  if (a.includes('--summary')) { console.log(`Batch ${branch} -> ${base}\nTitle: ${title}\n\n${body}`); return; }
+
+  const scan = await run('bash', [SCAN, 'history', `${base}..${branch}`], { cwd: repo, timeoutMs: 120000, graceMs: 1000 });
+  if (scan.code !== 0) die(`not pushed: possible secrets in the commits of ${branch}\n${scan.stdout || scan.stderr}\nRemove them from history, or add 'pragma: allowlist secret' to a false positive.`);
+  if (risky.length && !a.includes('--accept-sensitive'))
+    die(`not pushed: ${branch} changes files that can run by themselves:\n  ${risky.join('\n  ')}\nRead them (git diff ${base}...${branch}), then run again with --accept-sensitive.`);
+
+  if (!await G.gitOut(repo, ['remote', 'get-url', 'origin'])) die('no "origin" remote to push to');
+  const bodyFile = join(repo, '.ccs', 'batch-pr-body.md'); writeFileSync(bodyFile, body);
+  const gh = args => run('gh', args, { cwd: repo, timeoutMs: 60000, graceMs: 1000 });
+  const list = await gh(['pr', 'list', '--head', branch, '--state', 'all', '--json', 'url,state,headRefOid']);
+  if (list.code !== 0) die(`gh pr list failed: ${tail(list.stderr, 3)}`);
+  const prs = JSON.parse(list.stdout || '[]');
+  const open = prs.find(p => p.state === 'OPEN');
+  const head = await G.gitOut(repo, ['rev-parse', branch]);
+  const merged = prs.find(p => p.state === 'MERGED' && p.headRefOid === head);
+  if (!open && merged) die(`already merged: ${merged.url}. Pull ${base} so the next run starts a new batch.`);
+  const push = await G.git(repo, ['push', '-u', 'origin', branch], { timeoutMs: 180000 });
+  if (push.code !== 0) die(`push failed: ${tail(push.stderr, 3)}`);
+  if (open) {
+    const r = await gh(['pr', 'edit', open.url, '--title', title, '--body-file', bodyFile]);
+    if (r.code !== 0) die(`gh pr edit failed: ${tail(r.stderr, 3)}`);
+    console.log(`Updated ${open.url}`); tip(base); return;
+  }
+  const r = await gh(['pr', 'create', '--base', base, '--head', branch, '--title', title, '--body-file', bodyFile]);
+  if (r.code !== 0) die(`gh pr create failed: ${tail(r.stderr, 3)}`);
+  console.log(`Opened ${(r.stdout.match(/https?:\/\/\S+/g) || []).pop() || ''}`);
+  tip(base);
+}
+
+main().catch(e => die(e.stack || String(e)));
