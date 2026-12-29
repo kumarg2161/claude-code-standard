@@ -13,7 +13,8 @@ import * as G from './lib/git.mjs';
 import { run, isMain } from './lib/proc.mjs';
 import { takeLock } from './lib/lock.mjs';
 import { findPlugins, pluginName } from './lib/plugins.mjs';
-import { refsUnder, importBranches, copyRecords, importState } from './lib/handback.mjs';
+import { refsUnder, importBranches, copyRecords, importState, foreignCheckouts } from './lib/handback.mjs';
+import { Ledger } from './lib/ledger.mjs';
 import { writeReport } from './ccs-report.mjs';
 
 const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -71,6 +72,8 @@ async function main() {
   const docker = (...a) => run('docker', a, { timeoutMs: 60000, graceMs: 2000 });
   if ((await docker('info')).code !== 0) die('Docker is not running. Start it, then try again.');
   takeLock(repo);
+  const busy = c.dryRun ? [] : await foreignCheckouts(repo);
+  if (busy.length) die(`switch away from ${busy.map(b => `${b.branch} (in ${b.wt})`).join(', ')} first: the run could not apply its work to a branch you have checked out`);
 
   const base = c.base || await G.defaultBase(repo);
   if (!base || !(await G.branchExists(repo, base))) die(`base branch not found (${base}); pass --base`);
@@ -149,11 +152,12 @@ async function handBack(repo, runId, secrets = []) {
   const runDir = join(repo, '.ccs', 'runs', runId), bundleFile = join(io, 'out/repo.bundle');
   const complete = existsSync(join(io, 'out/complete'));
   copyRecords(join(io, 'out/run'), runDir);
-  let ok = true;
+  let ok = true, notApplied = [];
   if (existsSync(bundleFile) && lstatSync(bundleFile).isFile()) { // a directory here would be a repository, not a bundle
     try {
       const { updated, kept, backups, held } = await importBranches(repo, bundleFile, new Map(host.sent), runId, secrets);
       if (updated.length) console.log(`Branches updated: ${updated.join(', ')}`);
+      notApplied = kept;
       for (const k of kept) console.log(`Kept your ${k.branch} (changed or checked out here); the run's version is ${k.incoming}`);
       for (const k of backups) console.log(`${k.branch} was rewritten by the run; its previous tip is ${k.backup}`);
       for (const k of held) console.log(`NOT imported: ${k.branch} contains your model credential. Rotate it now. The commits are at ${k.incoming}; do not push them.`);
@@ -161,6 +165,7 @@ async function handBack(repo, runId, secrets = []) {
   }
   importState(join(io, 'out/batch.json'), repo, host.base);
   if (existsSync(join(runDir, 'ledger.jsonl'))) {
+    for (const k of notApplied) new Ledger(join(runDir, 'ledger.jsonl')).add('not_applied', k);
     try { console.log(`Report: ${writeReport({ ledgerPath: join(runDir, 'ledger.jsonl'), outDir: join(repo, 'ccs-reports') })}`); }
     catch (e) { console.error(`could not write the report: ${e.message}`); }
   }

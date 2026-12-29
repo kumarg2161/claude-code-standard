@@ -69,6 +69,8 @@ async function main() {
   if (!repo) die('not inside a git repository', 2);
   const state = readState(repo);
   const waiting = state && await G.branchExists(repo, state.branch) ? await pendingFeatures(repo, state.base, state.branch) : [];
+  const stray = (await G.gitOut(repo, ['for-each-ref', '--format=%(refname)', 'refs/ccs-incoming']) || '').split('\n').filter(Boolean);
+  if (stray.length) console.log(`Results of a run that were not applied (merge or delete them):\n${stray.map(r => `  ${r}`).join('\n')}\n`);
   if (!waiting.length) { console.log('No batch is waiting for a PR.'); return; }
   const { branch, base } = state;
   if (!branch.startsWith('ccs/batch-') || branch === base) die(`refusing to push ${branch}: only ccs/batch-* branches`);

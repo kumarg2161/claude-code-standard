@@ -129,7 +129,7 @@ test('adding verify.json, disabling a test by renaming it, or vite test settings
 
 test('a session that writes its own review does not count as done', async () => {
   const d = solo();
-  const { done } = run(d, 'r1', { FAKE_WRITE: JSON.stringify({ 'specs/001-demo/review/pr-review-round1.md': 'Verdict: APPROVED\n' }) }); assert.equal((await done).code, 0);
+  const { done } = run(d, 'r1', { FAKE_WRITE: JSON.stringify({ 'specs/001-demo/review/pr-review-round1.md': 'Verdict: APPROVED\n' }) }); assert.equal((await done).code, 1);
   assert.match(feature(d, '001-demo').tasks[0].error, /only the reviewer/);
 });
 
@@ -262,4 +262,30 @@ test('a PR that changes database code says it met no real database', async () =>
   const d = solo();
   assert.equal((await run(d, 'r1', { FAKE_WRITE: JSON.stringify({ 'src/user.repository.js': 'export const a = 1;\n' }) }).done).code, 0);
   assert.match(execFileSync('node', [PR, '--repo', d, '--summary'], { encoding: 'utf8' }), /not run against a real database[\s\S]*user\.repository\.js/);
+});
+
+test('a review that asked for changes and was never fixed gets its fix on the next run', async () => {
+  const d = solo();
+  const first = runner(d, ['--budget-usd', '20', '--run-id', 'r1', '--review-rounds', '0'], { FAKE_REVIEW: '["changes"]' });
+  assert.equal((await first.done).code, 0); assert.equal(feature(d, '001-demo').status, 'LEFT-OUT');
+  const second = run(d, 'r2'); assert.equal((await second.done).code, 0);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
+  assert.equal(fixes(second.logs.claude).length, 1); assert.equal(reviews(second.logs.claude).length, 1);
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'specs/001-demo/review/pr-review-round2.md'));
+});
+
+test('a failed attempt keeps its code, and a run where nothing worked ends as failed', async () => {
+  const d = solo();
+  const r = await run(d, 'r1', { FAKE_BEHAVIOR: JSON.stringify({ T001: ['fail'] }), FAKE_WRITE: '{}' }).done;
+  assert.equal(r.code, 1, r.out);
+  assert.equal(ledgerOf(d).find(x => x.ev === 'run_end').status, 'failed');
+  assert.match(readFileSync(join(d, '.ccs/runs/r1/logs/001-demo/T001.attempt3.patch'), 'utf8'), /plan T001/);
+});
+
+test('an error status from the CLI decides what kind of problem it was', () => {
+  const kind = (result, api_error_status) => outageKind(JSON.stringify({ is_error: true, result, api_error_status }));
+  assert.equal(kind('Failed to authenticate. API Error: 401 OAuth access token is invalid.'), 'account');
+  assert.equal(kind('Request rejected', 403), 'account');
+  assert.equal(kind('Something went wrong', 529), 'retry');
+  assert.equal(kind('the handler answers 500', null), null);
 });

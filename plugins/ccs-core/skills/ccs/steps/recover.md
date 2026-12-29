@@ -1,5 +1,7 @@
 Get a blocked, failed or left-out feature moving again.
 
+0. `git for-each-ref refs/ccs-incoming` lists work a contained run could not apply because the branch had changed or was
+   checked out. Show it, and with the user's yes merge it into `ccs/<name>` from a worktree, then delete the ref.
 1. Collect the facts, do not guess them: `leftOut` in `.ccs/batch.json`, and the newest `.ccs/runs/*/ledger.jsonl`
    (`task_end` with status `BLOCKED` or `FAILED`, `fix_note`, `gate`, `feature_end`). Logs are beside the ledger.
 2. For each affected feature, explain in plain words what stopped it and what it needs. If nothing needs a decision

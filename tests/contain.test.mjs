@@ -13,7 +13,7 @@ import { g, makeRepo, RUN, FAKE, PR, run, GHDIR, oneTask } from './helpers.mjs';
 import { serverName } from '../plugins/ccs-core/container/proxy.mjs';
 import { writeReport } from '../plugins/ccs-core/bin/ccs-report.mjs';
 import { dockerArgs, parseArgs } from '../plugins/ccs-core/bin/ccs-contain.mjs';
-import { refsUnder, importBranches, copyRecords, importState } from '../plugins/ccs-core/bin/lib/handback.mjs';
+import { refsUnder, importBranches, copyRecords, importState, foreignCheckouts } from '../plugins/ccs-core/bin/lib/handback.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const core = join(here, '../plugins/ccs-core');
@@ -174,4 +174,13 @@ test('a feature with work the run did not accept is named, and not pushed unaske
   assert.match(push('--summary'), /WARNING[\s\S]*partly in this PR[\s\S]*T009 failed/);
   assert.throws(() => push(), e => /accept-partial/.test(String(e.stderr)));
   assert.match(push('--accept-partial'), /Opened/);
+});
+
+test('a ccs branch a person has checked out is found before a run, not after it', async () => {
+  const { d } = makeRepo(); g(d, 'branch', 'ccs/batch-r1'); g(d, 'branch', 'ccs/001-demo');
+  assert.deepEqual(await foreignCheckouts(d), []);
+  const other = join(tmp(), 'look'); g(d, 'worktree', 'add', '-q', other, 'ccs/batch-r1');
+  assert.deepEqual((await foreignCheckouts(d)).map(x => x.branch), ['ccs/batch-r1']);
+  g(d, 'update-ref', 'refs/ccs-incoming/r2/batch-r1', 'HEAD');
+  assert.match(execFileSync('node', [PR, '--repo', d, '--summary'], { encoding: 'utf8' }), /not applied[\s\S]*refs\/ccs-incoming\/r2\/batch-r1/);
 });

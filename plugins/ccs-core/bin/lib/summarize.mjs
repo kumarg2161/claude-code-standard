@@ -5,7 +5,7 @@ export function summarize(events, { now = new Date() } = {}) {
   const run = { runId: null, start: null, end: null, until: null, budgetUsd: null, base: null, batch: null, claudeVersion: null,
     dryRun: false, stopReason: null, status: 'INCOMPLETE', spentUsd: 0, reviewer: null };
   const features = new Map();
-  const errors = [];
+  const errors = [], notApplied = [];
   const F = id => {
     if (!features.has(id)) features.set(id, { feature: id, branch: null, status: 'NOT-STARTED', tasks: new Map(),
       reviews: [], notes: [], findings: [], mediumFix: null, gate: null, reason: null, error: null, skippedReason: null });
@@ -45,6 +45,7 @@ export function summarize(events, { now = new Date() } = {}) {
       case 'feature_end': { const f = F(e.feature); f.status = e.status; f.reason = e.reason ?? null; if (e.error) f.error = e.error; break; }
       case 'error': errors.push({ t: e.t, where: e.where, message: e.message, feature: e.feature, task: e.task }); break;
       case 'stop': run.stopReason = e.reason; break;
+      case 'not_applied': notApplied.push({ branch: e.branch, incoming: e.incoming }); break;
       case 'run_end': run.end = e.t; run.status = e.status; break;
     }
   }
@@ -56,12 +57,13 @@ export function summarize(events, { now = new Date() } = {}) {
     if (t.status === 'RUNNING' || t.status === 'PENDING') t.status = 'NOT-STARTED'; // run ended before it finished
     counts[t.status] = (counts[t.status] || 0) + 1;
   }
-  return { run, features: list, counts, errors,
+  return { run, features: list, counts, errors, notApplied,
     wallMs: run.start ? Math.max(0, new Date(run.end) - new Date(run.start)) : 0, final: [...TASK_FINAL] };
 }
 
 export function nextActions(s) {
   const out = [];
+  for (const k of s.notApplied || []) out.push(`This run's work on ${k.branch} was NOT applied (the branch changed or was checked out). It is at ${k.incoming}; merge it before raising a PR.`);
   const ready = s.features.filter(f => f.status === 'IN-BATCH').map(f => f.feature);
   if (ready.length) out.push(`Raise one PR for ${ready.join(', ')} (batch ${s.run.batch}): type /ccs-core:ccs in Claude Code.`);
   for (const f of s.features) {

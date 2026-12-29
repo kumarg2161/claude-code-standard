@@ -105,7 +105,7 @@ async function main() {
 
   const until = parseUntil(cfg.until);
   const ver = await run(cfg.claudeBin, ['--version'], { timeoutMs: 15000, graceMs: 1000 });
-  const st = { aborted: null, spent: 0, stop: null, consecutiveFails: 0, finalized: false, status: 'complete' };
+  const st = { aborted: null, spent: 0, stop: null, consecutiveFails: 0, done: 0, failed: 0, finalized: false, status: 'complete' };
   cfg.codexAvailable = cfg.reviewer !== 'claude' && (await run(cfg.codexBin, ['--version'], { timeoutMs: 8000, graceMs: 500 })).code === 0;
   cfg.reviewTimeoutMs = 30 * 60e3;
 
@@ -209,6 +209,8 @@ async function main() {
   } finally {
     st.stop = st.stop || shouldStop();
     if (['budget', 'time', 'consecutive-failures', 'outage', 'account'].includes(st.stop)) st.status = 'stopped';
+    // A night where nothing worked must not look like a good one to whatever started it.
+    if (st.failed && !st.done && !st.aborted) st.status = 'failed';
     finalize();
   }
   process.exit(st.status === 'failed' ? 1 : st.aborted ? 130 : 0);
@@ -392,8 +394,8 @@ async function runFeature(ctx) {
       const res = await runTask({ ...ctx, wt, branch, task: next });
       if (res.status === 'NOT-RUN') break; // stop condition hit before any attempt: leave it NOT-STARTED
       ranTasks = true;
-      if (res.status === 'DONE') { st.consecutiveFails = 0; await markDone(wt, tasksRel, next.id); }
-      else { failedOrBlocked.add(next.id); if (res.status === 'FAILED') st.consecutiveFails++; }
+      if (res.status === 'DONE') { st.done++; st.consecutiveFails = 0; await markDone(wt, tasksRel, next.id); }
+      else { failedOrBlocked.add(next.id); if (res.status === 'FAILED') { st.failed++; st.consecutiveFails++; } }
     }
 
     // ---- everything that did not run, with the reason
@@ -455,13 +457,17 @@ async function runTask(ctx) {
   const logs = join(runDir, 'logs', feature); mkdirSync(logs, { recursive: true });
   let retryNote = null, last = { status: 'NOT-RUN' }, ran = 0;
   const startHead = await G.head(wt);
-  // Keep evidence from a task that did not land, then give the next task a clean tree.
-  const discard = async () => {
+  // Keep the code and notes of an attempt that did not land, before the tree is reset.
+  const keep = async attempt => {
+    await G.git(wt, ['add', '-A']);
+    let patch = (await G.git(wt, ['diff', '--cached', '--binary', '--no-ext-diff', startHead])).stdout;
+    for (const [k, v] of Object.entries(cfg.modelEnv)) if (/^(ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN)$/.test(k) && v.length >= 12) patch = patch.split(v).join('[credential removed]');
+    if (patch.trim()) writeFileSync(join(logs, `${task.id}.attempt${attempt}.patch`), patch);
     const src = join(wt, taskRel);
     if (existsSync(src)) { const dst = join(logs, `${task.id}.artifacts`); mkdirSync(dst, { recursive: true });
       for (const f of readdirSync(src)) { try { copyFileSync(join(src, f), join(dst, f)); } catch { /* subdir */ } } }
-    await G.resetHard(wt, startHead);
   };
+  const discard = () => G.resetHard(wt, startHead);
 
   for (let attempt = 1; attempt <= cfg.maxAttempts; attempt++) {
     if (shouldStop()) break;
@@ -514,6 +520,7 @@ async function runTask(ctx) {
     console.log(`[${feature}] ${task.id} attempt ${attempt}: ${status}${verdict ? ` (${verdict})` : ''}  $${cost.toFixed(2)}  total $${st.spent.toFixed(2)}`);
 
     if (status === 'DONE') return last;
+    await keep(attempt);
     if (status === 'BLOCKED') { await discard(); return last; }
     // retry: keep the evidence, then restore a clean tree so the next session starts fresh
     retryNote = `Previous attempt ${attempt} of ${task.id} failed.\n\n${error}\n\nStart from the code as committed (the working tree was reset). Fix the cause; do not weaken an acceptance criterion.\n`;
@@ -567,7 +574,7 @@ async function priorReview(wt, feature) {
   const text = artifact ? rd(join(wt, artifact)) : '';
   const parsed = parseVerdict(text);
   if (parsed.claimed === 'UNPARSEABLE') return null;
-  return { ...parsed, artifact, round: Number((artifact.match(/round(\d+)/) || [])[1] || 1), reviewer: (text.match(/reviewer: (\w+)/) || [])[1] || 'unknown' };
+  return { ...parsed, artifact, text, round: Number((artifact.match(/round(\d+)/) || [])[1] || 1), reviewer: (text.match(/reviewer: (\w+)/) || [])[1] || 'unknown' };
 }
 
 // ------------------------------------------------------------------ review -> fix -> batch
@@ -585,7 +592,9 @@ async function finishFeature(ctx) {
   const hopeless = () => failedCount > 0 || unfinished > 0 || gate.altered.length > 0 || ['time', 'outage', 'account'].includes(ctx.shouldStop());
   const open = list => (list || []).map(({ id, severity, location, issue }) => ({ id, severity, location, issue }));
   const prior = ctx.ranTasks ? null : await priorReview(wt, feature);
-  const reused = prior && gate.ok; // an old verdict says nothing useful while the gate is red
+  const reused = prior && gate.ok && prior.verdict === 'APPROVED'; // an old verdict says nothing useful while the gate is red
+  // A review that asked for changes and was never acted on (budget, time, outage) goes straight to a fix session.
+  let carried = prior && prior.verdict === 'CHANGES-REQUIRED' ? prior : null;
   if (reused) {
     verdict = prior.verdict;
     L.add('review', { feature, round: prior.round, reviewer: prior.reviewer, verdict, counts: prior.counts, findings: open(prior.findings), costUsd: 0, artifact: prior.artifact, note: 'reused: nothing changed since the last review' });
@@ -626,12 +635,14 @@ async function finishFeature(ctx) {
   };
 
   // gate red -> fix; gate green -> review; review asks for changes -> fix. At most --review-rounds fixes in all.
-  let last = null, fixes = 0, round = 1;
+  let last = null, fixes = 0, round = prior ? prior.round + 1 : 1;
   while (!reused && !st.aborted && !hopeless()) {
     let findings, cause;
     if (!gate.ok) {
       if (!gate.rows.some(x => Number.isInteger(x.exit) && x.exit !== 0)) break; // no check to run: nothing a fix session can repair
       cause = 'gate'; findings = gateFindings(runDir, feature, gate);
+    } else if (carried) {
+      verdict = carried.verdict; cause = 'review'; findings = carried.text; carried = null;
     } else {
       if (st.spent >= cfg.budget - 0.5) { st.stop = st.stop || 'budget'; break; }
       const rv = await reviewNow(round);

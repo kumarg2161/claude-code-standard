@@ -10,6 +10,17 @@ export async function refsUnder(repo, prefix) {
   return new Map(out.split('\n').filter(Boolean).map(l => l.split(' ')));
 }
 
+// ccs/* branches a person has checked out: a run's work could not be applied to them.
+export async function foreignCheckouts(repo) {
+  const out = [];
+  let wt = null;
+  for (const l of (await G.gitOut(repo, ['worktree', 'list', '--porcelain']) || '').split('\n')) {
+    if (l.startsWith('worktree ')) wt = l.slice(9);
+    if (l.startsWith('branch refs/heads/ccs/') && !resolve(wt).includes(join('.ccs', 'worktrees'))) out.push({ branch: l.slice(18), wt });
+  }
+  return out;
+}
+
 // `sent` is what each branch pointed at when the run started. A branch changed here meanwhile is not overwritten.
 export async function importBranches(repo, bundle, sent, runId, secrets = []) {
   const inbox = `refs/ccs-incoming/${runId}`;
