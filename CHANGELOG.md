@@ -5,6 +5,12 @@ versions follow [SemVer](https://semver.org/). All four plugins share one versio
 
 ## [Unreleased]
 
+### After the first pilot
+- Open review findings are listed in the report and the PR description.
+- An approved feature with MEDIUM findings gets one fix round, kept only if the checks pass and it is approved again.
+- The TypeScript backend guidance keeps framework client errors as 4xx.
+- The reviewer is told which checks the runner ran and that it has no shell.
+
 ### Contained unattended runs (breaking)
 - New `bin/ccs-contain.mjs` runs a batch in Docker: own clone, no host files or logins, network limited to listed hosts.
   `ccs-run.mjs` now needs `--allow-host` to run directly. The launchd template must point at `ccs-contain.mjs`.

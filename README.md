@@ -80,6 +80,8 @@ other tools or services (Bun, Python packages, a database) needs its own additio
    can use the code of the features before it.
 3. A feature joins the batch when every task that does not need a person is done, every changed component has a test command
    and its tests pass, it did not change how code is tested, and the review is APPROVED.
+   If the approval still has MEDIUM findings, one fix round is tried; it is kept only if the checks pass and a new review
+   approves, otherwise the approved version stays. Open findings are listed in the report and the PR.
    Otherwise it stays on its own local branch, the report says why, and features that depend on it are skipped.
 4. Nothing is pushed. In the morning `/ccs-core:ccs` shows the batch and, when you confirm, pushes it and opens one PR. It
    refuses to push secrets, and asks you separately about workflow, hook and agent-settings files.
@@ -102,7 +104,7 @@ merge a plain pull conflicts on `tasks.md`; use `git pull --no-rebase -X theirs`
 | `--review-budget-usd N` | Cap per review | 3 |
 | `--task-timeout-min N` | Time limit per task attempt or fix session | 45 |
 | `--max-attempts N` | Tries per task | 3 |
-| `--review-rounds N` | Fix rounds after a review | 2 |
+| `--review-rounds N` | Fix rounds after a review; 0 also turns off the MEDIUM fix round | 2 |
 | `--features 001,002` | Runs only these approved features | all approved |
 | `--base BRANCH` | Branch to start from and raise the PR against | repo default |
 | `--new-batch` | Starts a new batch from base, leaving the old one in place | off |
@@ -147,7 +149,7 @@ per-task status/attempts/verdict/time/cost/commit, error excerpts, what is unpro
 
 ## Status: what is verified and what is not
 
-**Verified (automated, in `tests/`):** 73 node tests and 58 hook cases (`node --test tests/*.test.mjs`,
+**Verified (automated, in `tests/`):** 76 node tests and 58 hook cases (`node --test tests/*.test.mjs`,
 `/bin/bash tests/hooks.sh`), covering the tasks parser and linter, report rendering (including injection and truncated ledgers),
 and the runner and PR script against a fake `claude`/`gh` with real git: isolation, retries, BLOCKED, budget stop, SIGTERM,
 dry run, unapproved specs, the fix loop (review and gate), the run lock, environment filtering, pack discovery, test-setting changes, outages, the host side of contained runs

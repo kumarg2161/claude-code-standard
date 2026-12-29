@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { g, makeRepo, oneTask, run, runner, feature, callsOf, ledgerOf, inBranch, TASKS } from './helpers.mjs';
+import { g, makeRepo, oneTask, run, runner, feature, callsOf, ledgerOf, inBranch, TASKS, PR } from './helpers.mjs';
 import { parseTasks } from '../plugins/ccs-core/bin/lib/tasks.mjs';
 import { installPlan } from '../plugins/ccs-core/bin/lib/install.mjs';
 import { changedFiles, testSettingChanges } from '../plugins/ccs-core/bin/lib/gate.mjs';
@@ -175,4 +175,41 @@ test('adding a runner config where tests already ran needs a person', async () =
 
 test('numbered and checkbox-less task lines are not dropped silently', () => {
   for (const line of ['1. [ ] T002 numbered', '- T002 no box']) assert.equal(parseTasks(oneTask('T001') + line + '\n').problems.length, 1, line);
+});
+
+const medium = (seq, env = {}, extra = []) => {
+  const d = solo();
+  const r = runner(d, ['--budget-usd', '20', '--run-id', 'r1', ...extra], { FAKE_REVIEW: JSON.stringify(seq), ...env });
+  return { d, ...r };
+};
+const fixes = log => callsOf(log).filter(c => c.prompt.startsWith('CCS-RUN-FIX'));
+
+test('a MEDIUM finding gets one fix round, kept when checks and re-review pass', async () => {
+  const { d, done, logs } = medium(['medium', 'medium']); assert.equal((await done).code, 0);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
+  assert.equal(fixes(logs.claude).length, 1); assert.equal(reviews(logs.claude).length, 2);
+  assert.ok(reviews(logs.claude)[0].checks, 'the reviewer is told what the runner ran');
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'src/fixed.txt'));
+  assert.equal(feature(d, '001-demo').mediumFix.kept, true);
+  const html = readFileSync(join(d, 'ccs-reports/latest.html'), 'utf8');
+  assert.match(html, /Open review findings/); assert.match(html, /bad id answers 500/);
+  const body = execFileSync('node', [PR, '--repo', d, '--summary'], { encoding: 'utf8' });
+  assert.match(body, /Open review findings:\*\*\n- F-1 MEDIUM `src\/app\.js:8`/);
+  assert.doesNotMatch(body, /@someone/);
+});
+
+test('a fix that breaks the checks, or is not approved again, is thrown away', async () => {
+  for (const [seq, env, why] of [[['medium'], { FAKE_FIX_BREAKS: '1' }, /broke the checks/], [['medium', 'changes'], {}, /re-review said CHANGES-REQUIRED/]]) {
+    const { d, done } = medium(seq, env); assert.equal((await done).code, 0);
+    const f = feature(d, '001-demo');
+    assert.equal(f.status, 'IN-BATCH', f.reason);
+    assert.match(f.mediumFix.reason, why); assert.deepEqual(f.findings.map(x => x.severity), ['MEDIUM']);
+    assert.ok(!inBranch(d, 'ccs/batch-r1', 'src/fixed.txt'));
+    assert.match(execFileSync('node', [PR, '--repo', d, '--summary'], { encoding: 'utf8' }), /F-1 MEDIUM/);
+  }
+});
+
+test('--review-rounds 0 turns the MEDIUM round off', async () => {
+  const { d, done, logs } = medium(['medium'], {}, ['--review-rounds', '0']); assert.equal((await done).code, 0);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH'); assert.equal(fixes(logs.claude).length, 0);
 });

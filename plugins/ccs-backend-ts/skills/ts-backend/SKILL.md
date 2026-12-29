@@ -17,6 +17,9 @@ no SQL. A service never imports a framework request/response type.
   Derive handler types from the schema (`z.infer`), do not hand-write them twice.
 - **One error envelope**, `{ "error": { "code", "message", "details" } }`, produced in a single error handler. Throw typed errors
   (`NotFoundError`, `ValidationError`, `ConflictError`) from services; map to status codes once. Never `catch` and return `[]`/`null`/`{}`.
+  The same handler must keep the framework's own client errors as 4xx: the router and body parser raise errors carrying
+  `status`/`statusCode` (badly encoded path such as `%E0%A4%A`, body too large, unsupported charset, invalid JSON). Put them
+  in the envelope with that status and a generic message; answering 500 is a bug.
 - **Contract first.** The endpoint exists in `specs/<feature>/contracts/openapi.yaml` before code. Generate or check types against it
   (`openapi-typescript` into `packages/shared-types`); a handler whose response differs from the contract is a bug.
 - **Config from env**, parsed once at startup by a schema; the process fails fast on bad config. No `process.env` reads elsewhere. Never log secrets or PII.

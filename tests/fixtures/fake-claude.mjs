@@ -17,7 +17,7 @@ const out = (result, extra = {}) => { console.log(JSON.stringify({ result, total
 const git = (...x) => execFileSync('git', x, { cwd, encoding: 'utf8' });
 const counter = (name) => { const d = join(cwd, '.ccs/fake'); mkdirSync(d, { recursive: true }); const f = join(d, name);
   const n = (existsSync(f) ? Number(readFileSync(f, 'utf8')) : 0) + 1; writeFileSync(f, String(n)); return n; };
-appendFileSync(process.env.FAKE_LOG || '/dev/null', JSON.stringify({ argv: a.filter(x => x !== prompt), prompt: prompt.slice(0, 80), unexpanded: /\$\{CLAUDE_PLUGIN_ROOT\}|\$ARGUMENTS|<plugin>\//.test(prompt), cwd, claims: (prompt.match(/WONTFIX F-\d+/) || [])[0] || null, env: ['DATABASE_URL', 'AWS_SECRET_ACCESS_KEY', 'PASSED_DB_URL'].filter(k => process.env[k]) }) + '\n');
+appendFileSync(process.env.FAKE_LOG || '/dev/null', JSON.stringify({ argv: a.filter(x => x !== prompt), prompt: prompt.slice(0, 80), unexpanded: /\$\{CLAUDE_PLUGIN_ROOT\}|\$ARGUMENTS|<plugin>\//.test(prompt), cwd, claims: (prompt.match(/WONTFIX F-\d+/) || [])[0] || null, checks: /- test in `.`: passed/.test(prompt), env: ['DATABASE_URL', 'AWS_SECRET_ACCESS_KEY', 'PASSED_DB_URL'].filter(k => process.env[k]) }) + '\n');
 
 let m;
 if ((m = prompt.match(/^CCS-RUN-TASK (\S+) (T\d+)/))) {
@@ -42,12 +42,14 @@ if ((m = prompt.match(/^CCS-RUN-TASK (\S+) (T\d+)/))) {
 if (prompt.startsWith('CCS-RUN-FIX ')) {
   if (process.env.FAKE_NOTES) { mkdirSync(join(cwd, '.ccs/review'), { recursive: true }); writeFileSync(join(cwd, '.ccs/review/fix-notes.md'), process.env.FAKE_NOTES); }
   mkdirSync(join(cwd, 'src'), { recursive: true }); writeFileSync(join(cwd, 'src', 'fixed.txt'), `fixed ${counter('fix.rounds')}\n`);
+  if (process.env.FAKE_FIX_BREAKS) writeFileSync(join(cwd, 'test.js'), 'process.exit(1)\n');
   git('add', '-A'); git('commit', '-q', '-m', 'fix(review): address findings'); out('FIX: DONE', { total_cost_usd: 0.05 });
 }
 if (prompt.startsWith('Review the feature branch')) {
   const round = counter('review.rounds');
   const seq = JSON.parse(process.env.FAKE_REVIEW || '["approved"]'); const v = seq[Math.min(round - 1, seq.length - 1)];
   const body = v === 'approved' ? '# Review: x\n\n## Findings\n\nNone.\n\nVerdict: APPROVED\n'
+    : v === 'medium' ? '# Review: x\n\n## Findings\n| ID | Severity | Location | Issue | Fix |\n|---|---|---|---|---|\n| F-1 | MEDIUM | src/app.js:8 | bad id answers 500 for @someone | map it |\n\nVerdict: APPROVED\n'
     : '# Review: x\n\n## Findings\n| ID | Severity | Location | Issue | Fix |\n|---|---|---|---|---|\n| F-1 | HIGH | src/T001.txt:1 | bad | fix it |\n| F-2 | LOW | src/T002.txt:1 | nit | tidy |\n\nVerdict: CHANGES-REQUIRED\n';
   out(body);
 }

@@ -10,8 +10,12 @@ import * as G from './lib/git.mjs';
 import { run, tail } from './lib/proc.mjs';
 import { readState, pendingFeatures } from './lib/batch.mjs';
 import { waitingOnHuman } from './lib/tasks.mjs';
+import { parseVerdict } from './lib/review.mjs';
 
 const die = (msg, code = 1) => { console.error(msg); process.exit(code); };
+const round = path => Number((path.match(/round(\d+)/) || [])[1] || 0);
+// Model text: no mentions, and a code span cut off by the length limit is closed.
+const quiet = s => { const t = s.replace(/@/g, '@\u200b'); return (t.split('`').length % 2 ? t : `${t}\``); };
 
 const SCAN = resolve(dirname(fileURLToPath(import.meta.url)), '../hooks/scan-secrets.sh');
 // Files that can execute, or steer an agent, merely by being pushed or checked out.
@@ -30,12 +34,15 @@ async function describe(repo, state, features) {
     const spec = await G.showFile(repo, state.branch, `specs/${feature}/spec.md`) || '';
     const title = (spec.match(/^# Feature Spec:\s*(.+)$/m) || [, feature])[1].trim();
     titles.push(title);
-    const reviews = (await G.gitOut(repo, ['ls-tree', '--name-only', state.branch, `specs/${feature}/review/`]) || '').split('\n').filter(Boolean).sort();
+    const reviews = (await G.gitOut(repo, ['ls-tree', '--name-only', state.branch, `specs/${feature}/review/`]) || '').split('\n').filter(Boolean).sort((a, b) => round(a) - round(b));
+    const findings = reviews.length ? parseVerdict(await G.showFile(repo, state.branch, reviews.at(-1))).findings : [];
     const waiting = waitingOnHuman(tasks), human = tasks.filter(t => !t.done && waiting.has(t.id));
     const open = tasks.filter(t => !t.done && !waiting.has(t.id));
     sections.push([`## ${title} (\`specs/${feature}\`)`, '', ...tasks.map(t => `- [${t.done ? 'x' : ' '}] ${t.id} ${t.title}`),
       ...(human.length ? ['', `**Left for a person:** ${human.map(t => `${t.id}${t.reason ? ` (${t.reason})` : ''}`).join(', ')}`] : []),
       ...(open.length ? ['', `**NOT FINISHED:** ${open.map(t => t.id).join(', ')}`] : []),
+      ...(findings.length ? ['', '**Open review findings:**', ...findings.slice(0, 20).map(x => `- ${x.id} ${x.severity} \`${quiet(x.location)}\`: ${quiet(x.issue)}`),
+        ...(findings.length > 20 ? [`- and ${findings.length - 20} more`] : [])] : []),
       ...(reviews.length ? ['', `Independent review: \`${reviews.at(-1)}\``] : [])].join('\n'));
   }
   const included = new Set(features.map(f => f.feature));
