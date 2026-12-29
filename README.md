@@ -172,7 +172,7 @@ per-task status/attempts/verdict/time/cost/commit, error excerpts, what is unpro
 
 ## Status: what is verified and what is not
 
-**Verified (automated, in `tests/`):** 94 node tests and 79 hook cases (`node --test tests/*.test.mjs`,
+**Verified (automated, in `tests/`):** 95 node tests and 79 hook cases (`node --test tests/*.test.mjs`,
 `/bin/bash tests/hooks.sh`), with a fake `claude`, `gh` and `docker` around real git.
 
 **Verified with the real model (2026-12-28, one pilot):** a small Express API, four unattended tasks in the container, all

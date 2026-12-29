@@ -366,3 +366,11 @@ test('project settings: prepare runs before the gate, and only safe values reach
   assert.equal((await run(d, 'r1').done).code, 0);
   assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
 });
+
+test('findings are not called open once code changed after the review', async () => {
+  const { d, done } = medium(['medium'], {}, ['--review-rounds', '0']); assert.equal((await done).code, 0);
+  const summary = () => execFileSync('node', [PR, '--repo', d, '--summary'], { encoding: 'utf8' });
+  assert.match(summary(), /Open review findings:/);
+  const wt = join(d, '.ccs/worktrees/batch'); writeFileSync(join(wt, 'src/later.js'), 'x\n'); commitAll(wt, 'fix: feedback');
+  assert.match(summary(), /code changed after it/); assert.doesNotMatch(summary(), /Open review findings:/);
+});

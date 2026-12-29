@@ -40,12 +40,15 @@ async function describe(repo, state, features) {
     titles.push(title);
     const reviews = (await G.gitOut(repo, ['ls-tree', '--name-only', state.branch, `specs/${feature}/review/`]) || '').split('\n').filter(Boolean).sort((a, b) => round(a) - round(b));
     const findings = reviews.length ? parseVerdict(await G.showFile(repo, state.branch, reviews.at(-1))).findings : [];
+    // Code committed after the last review has not been judged by it, and may have fixed what it lists.
+    const at = reviews.length ? await G.gitOut(repo, ['log', '-1', '--format=%H', state.branch, '--', reviews.at(-1)]) : null;
+    const later = at ? await G.gitOut(repo, ['log', '--format=%h', `${at}..${state.branch}`, '--', '.', ':(exclude)specs']) : '';
     const waiting = waitingOnHuman(tasks), human = tasks.filter(t => !t.done && waiting.has(t.id));
     const open = tasks.filter(t => !t.done && !waiting.has(t.id));
     sections.push([`## ${title} (\`specs/${feature}\`)`, '', ...tasks.map(t => `- [${t.done ? 'x' : ' '}] ${t.id} ${t.title}`),
       ...(human.length ? ['', `**Left for a person:** ${human.map(t => `${t.id}${t.reason ? ` (${t.reason})` : ''}`).join(', ')}`] : []),
       ...(open.length ? ['', `**NOT FINISHED:** ${open.map(t => t.id).join(', ')}`] : []),
-      ...(findings.length ? ['', '**Open review findings:**', ...findings.slice(0, 20).map(x => `- ${x.id} ${x.severity} \`${quiet(x.location)}\`: ${quiet(x.issue)}`),
+      ...(findings.length ? ['', later ? '**Findings of the last review** (code changed after it, so some may be fixed; the changes since were not reviewed by the run):' : '**Open review findings:**', ...findings.slice(0, 20).map(x => `- ${x.id} ${x.severity} \`${quiet(x.location)}\`: ${quiet(x.issue)}`),
         ...(findings.length > 20 ? [`- and ${findings.length - 20} more`] : [])] : []),
       ...(reviews.length ? ['', `Independent review: \`${reviews.at(-1)}\``] : [])].join('\n'));
   }

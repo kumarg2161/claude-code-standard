@@ -12,5 +12,7 @@ Act on review comments on the batch PR.
    diff with `<plugin>/agents/pr-reviewer.md`. Fix CRITICAL and HIGH findings.
 6. Commit in the worktree (`fix: ...`, with your session's attribution line), then
    `git worktree remove .ccs/worktrees/feedback`.
+   Never write or edit anything under `specs/*/review/`: those files are the record of the run's own reviews. The PR
+   description will say that code changed after the last one.
 7. Show the summary and ask with AskUserQuestion: "Push to the PR" or "Not yet". Only on yes run
    `node "<plugin>/bin/ccs-pr.mjs"` (it takes in others' commits first, checks for secrets, and pushes). Never merge.
