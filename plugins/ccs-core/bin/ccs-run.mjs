@@ -14,7 +14,7 @@ import { run, killAll, tail, isMain } from './lib/proc.mjs';
 import { scrubEnv } from './lib/env.mjs';
 import { changedFiles, untested, testSettingChanges } from './lib/gate.mjs';
 import { installPlan } from './lib/install.mjs';
-import { isOutage } from './lib/outage.mjs';
+import { outageKind } from './lib/outage.mjs';
 import { takeLock } from './lib/lock.mjs';
 import { findPlugins, pluginName } from './lib/plugins.mjs';
 import * as G from './lib/git.mjs';
@@ -153,6 +153,11 @@ async function main() {
       if (!r.outage) return r;
       let cost = 0; try { cost = Number(JSON.parse(r.stdout).total_cost_usd) || 0; } catch { /* */ }
       if (cost) { st.spent += cost; L.add('spend', { label, costUsd: cost }); }
+      if (r.outage === 'account') {
+        st.stop = 'account';
+        let why = ''; try { why = String(JSON.parse(r.stdout).result).slice(0, 300); } catch { /* */ }
+        L.add('error', { where: 'account', message: why }); console.log(`Stopping: ${why}`); return r;
+      }
       const wait = cfg.outageWaits[i];
       if (wait === undefined || (until && Date.now() + wait * 1000 >= until)) { st.stop = wait === undefined ? 'outage' : 'time'; return r; }
       L.add('outage', { label, waitSec: wait });
@@ -203,7 +208,7 @@ async function main() {
     console.error(e.message);
   } finally {
     st.stop = st.stop || shouldStop();
-    if (['budget', 'time', 'consecutive-failures', 'outage'].includes(st.stop)) st.status = 'stopped';
+    if (['budget', 'time', 'consecutive-failures', 'outage', 'account'].includes(st.stop)) st.status = 'stopped';
     finalize();
   }
   process.exit(st.status === 'failed' ? 1 : st.aborted ? 130 : 0);
@@ -407,7 +412,7 @@ async function runFeature(ctx) {
       if (unfinished) recordOutcome(repo, batch, feature, `no task landed (${unfinished} unfinished)`);
       L.add('feature_end', { feature, status }); return;
     }
-    if (stopWhy && !['time', 'budget', 'consecutive-failures', 'outage'].includes(stopWhy)) {
+    if (stopWhy && !['time', 'budget', 'consecutive-failures', 'outage', 'account'].includes(stopWhy)) {
       recordOutcome(repo, batch, feature, `run aborted (${stopWhy})`);
       L.add('feature_end', { feature, status: 'ABORTED' }); return;
     }
@@ -472,7 +477,7 @@ async function runTask(ctx) {
     const r = await ctx.patiently(`${feature} ${task.id}`, async () => {
       await G.resetHard(wt, preHead); // nothing from an interrupted try carries over
       const x = await run(cfg.claudeBin, claudeArgs({ cfg, prompt: stepPrompt('run-task', taskArgs), settingsFile, pluginDirs, budget: slice }), { cwd: wt, baseEnv: cfg.modelEnv, timeoutMs: cfg.taskTimeoutMin * 60e3, graceMs: 30000 });
-      return { ...x, outage: isOutage(x.stdout) && await G.head(wt) === preHead };
+      return { ...x, outage: await G.head(wt) === preHead && outageKind(x.stdout) };
     });
     if (r.outage) { ran--; break; } // never came back: the task was not tried, so it is not a failure
     writeFileSync(join(logs, `${task.id}.attempt${attempt}.json`), r.stdout);
@@ -577,59 +582,95 @@ async function finishFeature(ctx) {
   let gate = await gateNow();
   let verdict = 'NONE';
   // A feature that cannot join the batch whatever a reviewer says gets no paid sessions.
-  const hopeless = () => failedCount > 0 || unfinished > 0 || gate.altered.length > 0 || ['time', 'outage'].includes(ctx.shouldStop());
+  const hopeless = () => failedCount > 0 || unfinished > 0 || gate.altered.length > 0 || ['time', 'outage', 'account'].includes(ctx.shouldStop());
+  const open = list => (list || []).map(({ id, severity, location, issue }) => ({ id, severity, location, issue }));
   const prior = ctx.ranTasks ? null : await priorReview(wt, feature);
   const reused = prior && gate.ok; // an old verdict says nothing useful while the gate is red
   if (reused) {
     verdict = prior.verdict;
-    L.add('review', { feature, round: prior.round, reviewer: prior.reviewer, verdict, counts: prior.counts, costUsd: 0, artifact: prior.artifact, note: 'reused: nothing changed since the last review' });
+    L.add('review', { feature, round: prior.round, reviewer: prior.reviewer, verdict, counts: prior.counts, findings: open(prior.findings), costUsd: 0, artifact: prior.artifact, note: 'reused: nothing changed since the last review' });
   }
 
   const notes = []; // what fix sessions declined or could not decide
+  // One review by a fresh session, recorded and committed. null when the model could not be reached.
+  const reviewNow = async round => {
+    const rv = await ctx.patiently(`${feature} review`, () => reviewOnce({ wt, feature, base, round, runDir, notes, checks: gate.rows, cfg: { ...cfg, reviewBudget: Math.min(cfg.reviewBudget, cfg.budget - st.spent - 0.1) }, pluginRoot: PLUGIN }));
+    if (rv.outage) return null;
+    st.spent += rv.costUsd;
+    L.add('review', { feature, round, reviewer: rv.reviewer, verdict: rv.verdict, counts: rv.counts, findings: open(rv.findings), costUsd: rv.costUsd, artifact: rv.artifact, note: rv.note });
+    await commit(wt, [`specs/${feature}/review`], `docs(review): independent review round ${round} (${rv.reviewer})`);
+    return rv;
+  };
+  // A fix in a FRESH session that sees only the findings. false when the model could not be reached.
+  const fixNow = async (findings, n, cause, slice) => {
+    const rel = `.ccs/review/findings-round${n}.md`; mkdirSync(join(wt, '.ccs/review'), { recursive: true });
+    writeFileSync(join(wt, rel), `# Findings to fix (round ${n})\n\n${findings}\n`);
+    const preHead = await G.head(wt);
+    const notesFile = join(wt, '.ccs/review/fix-notes.md'); rmSync(notesFile, { force: true });
+    const r = await ctx.patiently(`${feature} fix`, async () => {
+      const x = await run(cfg.claudeBin, claudeArgs({ cfg, prompt: stepPrompt('run-fix', `${feature} findings=${rel}`), settingsFile, pluginDirs, budget: slice }), { cwd: wt, baseEnv: cfg.modelEnv, timeoutMs: cfg.taskTimeoutMin * 60e3, graceMs: 30000 });
+      return { ...x, outage: outageKind(x.stdout) };
+    });
+    if (r.outage) return false;
+    for (const [, kind, id, text] of rd(notesFile).matchAll(/^\W*(WONTFIX|NEEDS-HUMAN)\s+(F-\d+)\W*(.*)$/gm)) {
+      const note = { kind, id, round: n, text: text.slice(0, 500) };
+      notes.push(note); L.add('fix_note', { feature, ...note });
+    }
+    let cost = 0; try { cost = Number(JSON.parse(r.stdout).total_cost_usd) || 0; } catch { /* */ }
+    st.spent += cost; L.add('fix', { feature, round: n, cause, costUsd: cost, exitCode: r.code });
+    mkdirSync(join(runDir, 'logs', feature), { recursive: true });
+    writeFileSync(join(runDir, 'logs', feature, `fix-r${n}.json`), r.stdout);
+    if (await touchesReview(wt, preHead, feature)) await G.resetHard(wt, preHead);
+    else if ((await G.dirtyFiles(wt)).length) await G.resetHard(wt, await G.head(wt)); // keep commits, drop leftovers
+    return true;
+  };
+
   // gate red -> fix; gate green -> review; review asks for changes -> fix. At most --review-rounds fixes in all.
-  for (let fixes = 0, round = 1; !reused && !st.aborted && !hopeless();) {
+  let last = null, fixes = 0, round = 1;
+  while (!reused && !st.aborted && !hopeless()) {
     let findings, cause;
     if (!gate.ok) {
       if (!gate.rows.some(x => Number.isInteger(x.exit) && x.exit !== 0)) break; // no check to run: nothing a fix session can repair
       cause = 'gate'; findings = gateFindings(runDir, feature, gate);
     } else {
       if (st.spent >= cfg.budget - 0.5) { st.stop = st.stop || 'budget'; break; }
-      const rv = await ctx.patiently(`${feature} review`, () => reviewOnce({ wt, feature, base, round, runDir, notes, cfg: { ...cfg, reviewBudget: Math.min(cfg.reviewBudget, cfg.budget - st.spent - 0.1) }, pluginRoot: PLUGIN }));
-      if (rv.outage) break;
-      st.spent += rv.costUsd; verdict = rv.verdict;
-      L.add('review', { feature, round, reviewer: rv.reviewer, verdict: rv.verdict, counts: rv.counts, costUsd: rv.costUsd, artifact: rv.artifact, note: rv.note });
-      await commit(wt, [`specs/${feature}/review`], `docs(review): independent review round ${round} (${rv.reviewer})`);
-      round++;
+      const rv = await reviewNow(round);
+      if (!rv) break;
+      last = rv; verdict = rv.verdict; round++;
       if (rv.verdict === 'APPROVED' || rv.verdict === 'UNPARSEABLE') break;
       if (!rv.counts.CRITICAL && !rv.counts.HIGH) break; // only MEDIUM/LOW: leave out with findings, do not churn
       cause = 'review'; findings = rv.text;
     }
     if (fixes >= cfg.reviewRounds) break;
     const slice = Math.min(cfg.taskBudget, cfg.budget - st.spent - 0.1); if (slice < 0.5) { st.stop = st.stop || 'budget'; break; }
-
-    // fix in a FRESH session that sees only the findings
     fixes++;
-    const rel = `.ccs/review/findings-round${fixes}.md`; mkdirSync(join(wt, '.ccs/review'), { recursive: true });
-    writeFileSync(join(wt, rel), `# Findings to fix (round ${fixes})\n\n${findings}\n`);
-    const preHead = await G.head(wt);
-    const notesFile = join(wt, '.ccs/review/fix-notes.md'); rmSync(notesFile, { force: true });
-    const r = await ctx.patiently(`${feature} fix`, async () => {
-      const x = await run(cfg.claudeBin, claudeArgs({ cfg, prompt: stepPrompt('run-fix', `${feature} findings=${rel}`), settingsFile, pluginDirs, budget: slice }), { cwd: wt, baseEnv: cfg.modelEnv, timeoutMs: cfg.taskTimeoutMin * 60e3, graceMs: 30000 });
-      return { ...x, outage: isOutage(x.stdout) };
-    });
-    if (r.outage) break;
-    for (const [, kind, id, text] of rd(notesFile).matchAll(/^\W*(WONTFIX|NEEDS-HUMAN)\s+(F-\d+)\W*(.*)$/gm)) {
-      const note = { kind, id, round: fixes, text: text.slice(0, 500) };
-      notes.push(note); L.add('fix_note', { feature, ...note });
-    }
-    let cost = 0; try { cost = Number(JSON.parse(r.stdout).total_cost_usd) || 0; } catch { /* */ }
-    st.spent += cost; L.add('fix', { feature, round: fixes, cause, costUsd: cost, exitCode: r.code });
-    mkdirSync(join(runDir, 'logs', feature), { recursive: true });
-    writeFileSync(join(runDir, 'logs', feature, `fix-r${fixes}.json`), r.stdout);
-    if (await touchesReview(wt, preHead, feature)) await G.resetHard(wt, preHead);
-    else if ((await G.dirtyFiles(wt)).length) await G.resetHard(wt, await G.head(wt)); // keep commits, drop leftovers
+    if (!await fixNow(findings, fixes, cause, slice)) break;
     verdict = 'NONE'; // the code changed (or the gate is still red): an earlier verdict no longer covers it
     gate = await gateNow();
+  }
+
+  // One attempt at MEDIUM findings on an approved feature. It can only improve it: anything short of a green gate and
+  // a fresh approval puts the approved version back.
+  if (verdict === 'APPROVED' && last?.counts.MEDIUM && cfg.reviewRounds > 0 && gate.ok && !st.aborted && !hopeless()) {
+    const approved = await G.head(wt), approvedGate = gate;
+    const attempt = async () => {
+      const slice = Math.min(cfg.taskBudget, cfg.budget - st.spent - 0.1);
+      if (ctx.shouldStop() || slice < 0.5) return { why: 'no time or budget left' };
+      const medium = last.findings.filter(x => x.severity === 'MEDIUM');
+      const table = `The review approved this feature. Fix these MEDIUM findings without changing anything else.\n\n| ID | Severity | Location | Issue | Fix |\n|---|---|---|---|---|\n${medium.map(x => x.row).join('\n')}`;
+      if (!await fixNow(table, fixes + 1, 'medium', slice)) return { why: 'the fix session could not run' };
+      if (await G.head(wt) === approved) return { why: 'the fix session changed nothing' };
+      gate = await gateNow();
+      if (!gate.ok) return { why: 'the fix broke the checks' };
+      if (gate.altered.length) return { why: 'the fix changed how code is tested' };
+      if (st.aborted || ctx.shouldStop() || st.spent >= cfg.budget - 0.5) return { why: 'no time or budget left to review the fix' };
+      const rv = await reviewNow(round);
+      if (!rv) return { why: 'the fix could not be reviewed' };
+      return rv.verdict === 'APPROVED' ? { rv } : { why: `the re-review said ${rv.verdict}` };
+    };
+    const { rv, why } = await attempt();
+    if (why) { await G.resetHard(wt, approved); gate = approvedGate; L.add('gate', { feature, ok: gate.ok, rows: gate.rows, altered: gate.altered }); }
+    L.add('medium_fix', { feature, kept: !why, reason: why || null, findings: open((rv || last).findings) });
   }
 
   const reasons = [];

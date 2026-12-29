@@ -3,7 +3,7 @@ Fix review findings: $ARGUMENTS   (format: `<feature-dir-name> findings=<path>`)
 Unattended; you cannot ask questions. You never push or change branches. You see only: the findings file, the
 feature's `spec.md`/`plan.md`/`contracts/`, and the code. You do not see how the code was written; do not guess why.
 
-1. Read the findings file. A failed gate command is a finding too: run it, then fix the cause. For each CRITICAL/HIGH finding (and MEDIUM only if it is a one-line fix), locate the
+1. Read the findings file. A failed gate command is a finding too: run it, then fix the cause. For each CRITICAL/HIGH finding (MEDIUM only if it is a one-line fix, or the findings file asks for MEDIUM), locate the
    `file:line`, confirm the defect is real by reading the code, and fix the root cause.
 2. If a finding is wrong, do not "fix" it: record `WONTFIX <id>: <evidence with file:line>` in the notes file.
 3. Add or adjust a test that would have caught each real defect (red first), then run the component's test,

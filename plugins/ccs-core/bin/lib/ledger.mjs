@@ -18,7 +18,7 @@ export function readLedger(path) {
   const out = [];
   for (const line of readFileSync(path, 'utf8').split('\n')) {
     if (!line.trim()) continue;
-    try { out.push(JSON.parse(line)); } catch { /* partial line */ }
+    try { const e = JSON.parse(line); if (e && typeof e === 'object') out.push(e); } catch { /* partial line */ }
   }
   return out;
 }

@@ -23,6 +23,7 @@ approved spec (committed on base)
        └─ final gate: runner executes the repo's test/typecheck/lint commands itself; red -> fresh fix session
        └─ independent review: fresh session (or Codex) sees spec + plan + contracts + diff only
        └─ CHANGES-REQUIRED with CRITICAL/HIGH -> fresh fix session -> gate -> new review (max 2 rounds)
+       └─ APPROVED with MEDIUM -> one fix session -> gate -> review; kept only if all pass, else the approved commit is restored
        └─ clean -> fast-forward the batch.  Not clean -> left out, branch kept, reason recorded
   └─ always: ccs-reports/<run-id>.html written from the ledger
 
@@ -90,9 +91,11 @@ The proxy checks the TLS server name against the host list. The network is creat
 | Destructive Prisma and Drizzle commands | Bash guard | `prisma migrate reset`, `prisma db push`, `drizzle-kit push/drop`. A `package.json` script that wraps one is **not** seen. Tested. |
 | One run at a time per repository | Runner (`.ccs/run.lock`) | A lock left by a killed run is taken over. Tested. |
 | A red gate is repaired or reported | Runner | The failing output goes to a fresh fix session before any review, within `--review-rounds`. Not for a feature that cannot join the batch anyway. Tested. |
+| A MEDIUM fix cannot make an approved feature worse | Runner | Anything short of a green gate and a new approval restores the approved commit. The extra session and review cost money. Tested with a fake. |
+| Open review findings are shown | Report and `ccs-pr.mjs` | Listed from the latest kept review. The text is the reviewer's. Tested. |
 | A changed component needs a test command | Runner | A lint or typecheck alone does not pass. It checks that a command ran, not that it tests the change. Tested. |
 | Changed test scripts, runner config, `verify.json` or deleted tests need a person | Runner | Left out until `--accept-test-changes NNN`. It looks at known file names; edits **inside** a test file, such as removed assertions, are not detected: read them in the PR. Tested. |
-| Secrets and self-running files are not pushed unasked | `ccs-pr.mjs`, on your machine | Secrets in any commit block the push. Workflow, hook, editor and agent-settings files need `--accept-sensitive`. Tested. |
+| Secrets and self-running files are not pushed unasked | `ccs-pr.mjs`, on your machine | Secrets in any commit block the push. Workflow, hook, editor and agent-settings files need `--accept-sensitive`; work the run did not accept needs `--accept-partial`. Tested. |
 | Unreadable task lines stop the feature | Runner and `ccs-lint` | A checkbox line that is not a task, or a task without `deps:`. Tested. |
 | A rejected commit is not ignored | Runner | The feature is left out with git's message. Hooks are never skipped. Tested. |
 | Outages do not count as failures | Runner | Retries after 1, 5 and 15 minutes, within `--until`. Recognised from the CLI's error text, so a new wording could be missed. Tested with a fake. |

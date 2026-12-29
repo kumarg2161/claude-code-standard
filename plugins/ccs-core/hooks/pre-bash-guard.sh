@@ -74,6 +74,8 @@ SEGMENTS=$(printf '%s' "$COMMAND" | sed -E 's/(\&\&|\|\||;|\|)/\n/g')
 while IFS= read -r RAW; do
   seg=$(printf '%s' "$RAW" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
   [ -z "$seg" ] && continue
+  # `git -C dir push`, `command git push` and `/usr/bin/git push` are the same command as `git push`.
+  seg=$(printf '%s' "$seg" | sed -E 's#^(command[[:space:]]+|env[[:space:]]+)?([^[:space:]]*/)?git([[:space:]]+(-C|-c)[[:space:]]+[^[:space:]]+|[[:space:]]+--(git-dir|work-tree)=[^[:space:]]+|[[:space:]]+--no-pager)*([[:space:]]|$)#git\6#')
   s=$(low "$seg")
 
   # ---- privilege escalation

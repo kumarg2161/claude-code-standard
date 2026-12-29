@@ -8,7 +8,7 @@ export function summarize(events, { now = new Date() } = {}) {
   const errors = [];
   const F = id => {
     if (!features.has(id)) features.set(id, { feature: id, branch: null, status: 'NOT-STARTED', tasks: new Map(),
-      reviews: [], notes: [], gate: null, reason: null, error: null, skippedReason: null });
+      reviews: [], notes: [], findings: [], mediumFix: null, gate: null, reason: null, error: null, skippedReason: null });
     return features.get(id);
   };
   const T = (f, id) => {
@@ -34,7 +34,8 @@ export function summarize(events, { now = new Date() } = {}) {
         r.status = e.status; if (e.commit) r.commit = e.commit; r.error = e.error ?? r.error; r.reason = e.reason ?? r.reason;
         run.spentUsd += e.costUsd ?? 0; break; }
       case 'task_skipped': { const r = T(F(e.feature), e.task); r.status = e.status; r.reason = e.reason; if (e.title) r.title = e.title; break; }
-      case 'review': { const f = F(e.feature); f.reviews.push({ round: e.round, reviewer: e.reviewer, verdict: e.verdict,
+      case 'medium_fix': { const f = F(e.feature); f.findings = e.findings || []; f.mediumFix = { kept: !!e.kept, reason: e.reason ?? null }; break; }
+      case 'review': { const f = F(e.feature); f.findings = e.findings || []; f.reviews.push({ round: e.round, reviewer: e.reviewer, verdict: e.verdict,
         counts: e.counts || {}, costUsd: e.costUsd ?? 0, artifact: e.artifact ?? null, note: e.note ?? null });
         run.spentUsd += e.costUsd ?? 0; run.reviewer = e.reviewer; break; }
       case 'spend': { run.spentUsd += e.costUsd ?? 0; break; }
@@ -67,6 +68,8 @@ export function nextActions(s) {
     if (f.status === 'LEFT-OUT') out.push(`${f.feature} was left out of the batch: ${f.reason}. Its branch ${f.branch || ''} is kept.`);
     if (f.skippedReason) out.push(`${f.feature}: skipped. ${f.skippedReason}`);
     for (const n of f.notes) if (n.kind === 'NEEDS-HUMAN') out.push(`${f.feature}: a fix session needs your decision on ${n.id}: ${n.text}`);
+    const serious = f.findings.filter(x => x.severity !== 'LOW');
+    if (serious.length) out.push(`${f.feature}: ${serious.length} open review finding(s) of MEDIUM or higher (${serious.map(x => x.id).join(', ')}). Read them before merging.`);
     for (const t of f.tasks) {
       if (t.status === 'FAILED') out.push(`${f.feature}/${t.id} FAILED after ${t.attempts.length} attempt(s). Read the logs, fix the cause (often the AC or the spec), re-run.`);
       if (t.status === 'BLOCKED') out.push(`${f.feature}/${t.id} needs a human decision: ${t.reason || 'see BLOCKED.md'}`);

@@ -164,3 +164,14 @@ test('--recover imports what a killed host process left behind', () => {
   assert.match(log, /Branches updated: ccs\/001-demo/);
   assert.ok(!existsSync(join(d, '.ccs/contain/c3')));
 });
+
+test('a feature with work the run did not accept is named, and not pushed unasked', async () => {
+  const { d } = makeRepo({ tasks: oneTask('T001'), withOrigin: true });
+  const first = run(d, 'r1'); assert.equal((await first.done).code, 0);
+  const file = join(d, '.ccs/batch.json'), state = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...state, leftOut: { '001-demo': 'T009 failed' } }));
+  const push = (...a) => execFileSync('node', [PR, '--repo', d, ...a], { stdio: 'pipe', encoding: 'utf8', env: { ...process.env, PATH: `${GHDIR}:${process.env.PATH}`, FAKE_GH_LOG: first.logs.gh } });
+  assert.match(push('--summary'), /WARNING[\s\S]*partly in this PR[\s\S]*T009 failed/);
+  assert.throws(() => push(), e => /accept-partial/.test(String(e.stderr)));
+  assert.match(push('--accept-partial'), /Opened/);
+});

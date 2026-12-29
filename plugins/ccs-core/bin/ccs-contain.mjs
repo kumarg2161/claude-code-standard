@@ -51,6 +51,10 @@ async function main() {
   const c = parseArgs(process.argv.slice(2));
   const repo = await G.toplevel(c.repo);
   if (!repo) die('not inside a git repository');
+  if (c.credentialFile) for (const l of readFileSync(c.credentialFile, 'utf8').split('\n')) {
+    const m = l.match(/^\s*(?:export\s+)?([A-Z_]+)\s*=\s*["']?([^"'\s]+)/);
+    if (m && CREDENTIALS.includes(m[1])) process.env[m[1]] = m[2];
+  }
   if (c.recover) {
     if (!/^[\w.-]+$/.test(c.recover) || !existsSync(join(repo, '.ccs', 'contain', c.recover, 'host.json'))) die(`nothing to recover for run ${c.recover}`);
     takeLock(repo);
@@ -59,12 +63,8 @@ async function main() {
     const docker = (...a) => run('docker', a, { timeoutMs: 60000, graceMs: 2000 });
     if ((await docker('ps', '-q', '--filter', `name=^ccs-run-${id}$`)).stdout.trim()) die(`run ${c.recover} is still going. Wait for it, or stop it with: docker stop -t 60 ccs-run-${id}`);
     await docker('rm', '-f', `ccs-run-${id}`, `ccs-proxy-${id}`); await docker('network', 'rm', `ccs-int-${id}`);
-    await handBack(repo, c.recover);
+    await handBack(repo, c.recover, CREDENTIALS.map(k => process.env[k]));
     return;
-  }
-  if (c.credentialFile) for (const l of readFileSync(c.credentialFile, 'utf8').split('\n')) {
-    const m = l.match(/^\s*(?:export\s+)?([A-Z_]+)\s*=\s*["']?([^"'\s]+)/);
-    if (m && CREDENTIALS.includes(m[1])) process.env[m[1]] = m[2];
   }
   const creds = CREDENTIALS.filter(k => process.env[k]);
   if (!creds.length && !c.dryRun) die(`set ${CREDENTIALS.join(' or ')} (or --credential-file); your login is not copied into the container`);

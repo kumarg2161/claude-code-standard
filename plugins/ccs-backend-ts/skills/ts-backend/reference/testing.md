@@ -23,6 +23,14 @@ describe('POST /users', () => {
     expect(res.body.error.code).toBe('VALIDATION_FAILED');
   });
 
+  it('keeps framework client errors as 4xx: malformed JSON and a badly encoded id', async () => {
+    const body = await request(app.server).post('/users').set('content-type', 'application/json').send('{bad');
+    expect(body.status).toBe(400);
+    const path = await request(app.server).get('/users/%E0%A4%A');
+    expect(path.status).toBe(400);
+    expect(path.body.error.code).toEqual(expect.any(String));
+  });
+
   it('still serves /health (negative: unrelated route unaffected)', async () => {
     expect((await request(app.server).get('/health')).status).toBe(200);
   });

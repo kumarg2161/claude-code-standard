@@ -46,6 +46,9 @@ Fix every UNMET AC and CRITICAL/HIGH finding, then launch a **new** reviewer ins
 Launch the `change-verifier` subagent exactly as `<plugin>/skills/ccs/steps/verify.md` specifies. On FAIL fix and re-run (max 2 rounds).
 Never edit `03-review.md` or `04-verification.md`. Never modify a test to make it pass.
 
+Sections 4 and 5 run one after the other, each agent with `run_in_background: false`. Never commit or finish while an
+agent is still running: its files would be left uncommitted and the attempt would fail.
+
 ## 6. Finish
 
 - Verdict `PASS` and review not CHANGES-REQUIRED: `git add -A` (the ignored `.ccs/` is excluded automatically) and make ONE

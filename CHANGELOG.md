@@ -5,12 +5,22 @@ versions follow [SemVer](https://semver.org/). All four plugins share one versio
 
 ## [Unreleased]
 
+### After the first pilot
+- Open review findings are listed in the report and the PR description.
+- An approved feature with MEDIUM findings gets one fix round, kept only if the checks pass and it is approved again.
+- The TypeScript backend guidance keeps framework client errors as 4xx.
+- The reviewer is told which checks the runner ran and that it has no shell.
+
 ### Contained unattended runs (breaking)
 - New `bin/ccs-contain.mjs` runs a batch in Docker: own clone, no host files or logins, network limited to listed hosts.
   `ccs-run.mjs` now needs `--allow-host` to run directly. The launchd template must point at `ccs-contain.mjs`.
 - Progress is copied out during the run; `--recover <run-id>` imports a cut-off one. The import backs up any branch it
   rewinds and refuses commits holding the model credential.
 - `ccs-pr.mjs` refuses to push secrets, and needs `--accept-sensitive` for workflow, hook or agent-settings changes.
+- An account usage limit, empty credit or bad login stops a run at once without failing tasks.
+- The PR summary names features the run did not accept, and `ccs-pr.mjs` needs `--accept-partial` to push their work.
+- Review and verification agents are waited for. Added test-runner settings need acceptance. Yarn, pnpm lint and pytest
+  commands are allowed, and `.env.example` can be edited.
 - Contained runs work with Yarn, and the network has no host-side address on Docker 27.1 or later.
 - Test detection no longer treats packages in the root `node_modules` as components of the project.
 - Sessions and test commands get only an approved list of environment variables; add others with `passEnv`.

@@ -42,7 +42,7 @@ If `.specify/memory/constitution.md` is missing, do `init.md` first, then carry 
 ## 3. Resume
 
 First run `node "<plugin>/bin/ccs-pr.mjs" --summary`. If a batch is waiting, show it and offer section 5. If it lists
-features under "Not in this PR", or `.ccs/batch.json` has a non-empty `leftOut`, offer `recover.md` for them.
+features under "Left out by the run", or `.ccs/batch.json` has a non-empty `leftOut`, offer `recover.md` for them.
 
 Then run `"<plugin>/scripts/feature-status.sh"` and check `.ccs/active`. Unfinished work is:
 - a feature whose Status is `DRAFT`, `CLARIFIED` or `PLANNED`
@@ -77,7 +77,8 @@ Overnight runs collect finished features on a local batch branch and push nothin
 `node "<plugin>/bin/ccs-pr.mjs" --summary`, including what was left out, and ask with AskUserQuestion: "Raise the PR" or
 "Not yet". Only on "Raise the PR" run `node "<plugin>/bin/ccs-pr.mjs"` and give the user the link. Never merge it.
 If it refuses because files can run by themselves (workflows, hooks, agent settings), show their diff and ask the user
-about those files specifically. Add `--accept-sensitive` only on their yes. If it reports a secret, do not work around it.
+about those files specifically. Add `--accept-sensitive` only on their yes. If it refuses because the batch holds work
+the run did not accept, explain which and why (`recover.md`); add `--accept-partial` only on their yes. If it reports a secret, do not work around it.
 
 ## Stops
 

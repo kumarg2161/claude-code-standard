@@ -32,7 +32,7 @@ Each task must leave the whole suite green and be independently committable.
 
 ## Phase 2: Foundational (blocks every user story)
 
-<!-- Contracts, shared types, base schema, test harness. Nothing in Phase 3+ starts until this is DONE. -->
+<!-- Contracts, shared types, base schema, test helpers (runner config belongs in the human scaffold task). Nothing in Phase 3+ starts until this is DONE. -->
 
 ## Phase 3: User Story 1 — {{title}} (P1)
 

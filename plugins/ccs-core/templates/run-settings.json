@@ -4,7 +4,8 @@
       "Read", "Grep", "Glob",
       "Bash(pnpm test*)", "Bash(pnpm run *)", "Bash(pnpm --filter *)", "Bash(pnpm -r *)", "Bash(pnpm exec *)", "Bash(pnpm -w *)",
       "Bash(npm test*)", "Bash(npm run *)", "Bash(npm exec --no -- *)",
-      "Bash(yarn test*)", "Bash(yarn run *)", "Bash(yarn workspace *)",
+      "Bash(yarn test*)", "Bash(yarn run *)", "Bash(yarn workspace *)", "Bash(yarn lint*)", "Bash(yarn typecheck*)", "Bash(yarn type-check*)",
+      "Bash(pnpm lint*)", "Bash(pnpm typecheck*)", "Bash(pnpm type-check*)", "Bash(pytest*)", "Bash(python -m pytest*)",
       "Bash(node *)", "Bash(jq *)",
       "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git show*)", "Bash(git rev-parse*)",
       "Bash(git ls-files*)", "Bash(git add *)", "Bash(git commit *)", "Bash(git mv *)", "Bash(git rm *)",
@@ -21,8 +22,8 @@
       "Bash(curl *)", "Bash(wget *)", "Bash(ssh *)", "Bash(scp *)",
       "Bash(docker *)", "Bash(aws *)", "Bash(terraform *)", "Bash(kubectl *)",
       "Bash(sudo *)", "Bash(rm -rf *)", "Bash(rm -r *)",
-      "Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/*.key)", "Read(**/.ssh/**)", "Read(**/.aws/**)",
-      "Edit(**/.env)", "Edit(**/.env.*)", "Write(**/.env)", "Write(**/.env.*)",
+      "Read(**/.env)", "Read(**/.env.local)", "Read(**/.env.*.local)", "Read(**/.env.development)", "Read(**/.env.production)", "Read(**/.env.staging)", "Read(**/.env.test)", "Read(**/*.pem)", "Read(**/*.key)", "Read(**/.ssh/**)", "Read(**/.aws/**)",
+      "Edit(**/.env)", "Edit(**/.env.local)", "Edit(**/.env.*.local)", "Edit(**/.env.development)", "Edit(**/.env.production)", "Edit(**/.env.staging)", "Edit(**/.env.test)", "Write(**/.env)", "Write(**/.env.local)", "Write(**/.env.*.local)", "Write(**/.env.development)", "Write(**/.env.production)", "Write(**/.env.staging)", "Write(**/.env.test)",
       "Edit(.github/workflows/**)", "Write(.github/workflows/**)"
     ]
   }
