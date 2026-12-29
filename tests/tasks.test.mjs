@@ -133,6 +133,14 @@ test('the human-task list and notes after the phases are prose, not broken task 
   assert.deepEqual(parseTasks(md).problems, []);
 });
 
+test('lint: two features with the same number are an error', () => {
+  const d = mkdtempSync(join(tmpdir(), 'ccs-twin-'));
+  for (const f of ['001-a', '001-b']) { mkdirSync(join(d, f));
+    writeFileSync(join(d, f, 'spec.md'), '# Feature Spec: x\n- **Status:** PLANNED\n- **FR-001:** MUST\n');
+    writeFileSync(join(d, f, 'tasks.md'), '# Tasks\n- [ ] T001 [US1] [api] Add\n      AC: AC-1.1 (negative) ok | check: npm test\n      deps: none  autonomy: auto\n'); }
+  assert.match(spawnSync('node', [LINT, join(d, '001-a')], { encoding: 'utf8' }).stdout, /also used by 001-b/);
+});
+
 test('lint: login, payment and data deletion are never silently auto', () => {
   for (const title of ['POST /login hashes with bcrypt and issues a cookie', 'Charge the card through Stripe and issue refunds', 'Delete all user data and ALTER TABLE users']) {
     const d = mkdtempSync(join(tmpdir(), 'ccs-risk-'));

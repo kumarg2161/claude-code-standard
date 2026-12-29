@@ -68,6 +68,28 @@ has '^(env|printenv|set)([[:space:]]|$)' "$LC" && has '(secret|token|key|pass|cr
 SECRET_PATHS='(\.ssh/|\.aws/|\.gnupg/|\.kube/|\.docker/config|\.npmrc|\.netrc|\.pypirc|/secrets?/|\.env($|[^a-z])|\.pem($|[^a-z])|\.p12($|[^a-z])|\.pfx($|[^a-z])|credentials|terraform\.tfstate|id_rsa|id_ed25519|id_ecdsa|keystore|mnemonic|seed[-_.]?phrase)'
 READERS='^(cat|bat|less|more|head|tail|strings|xxd|od|hexdump|base64|nl|awk|sed|cp|scp|rsync|tar|zip|openssl)([[:space:]]|$)'
 
+# Deleting installed or generated folders inside the project is routine: every target must be one, by a plain path.
+only_build_output() {
+  local w n=0 ok='^(\./)?([A-Za-z0-9_@-][A-Za-z0-9_@.-]*/)*(node_modules|dist|coverage)/?$'
+  set -f
+  for w in ${1#rm}; do
+    case "$w" in -*) continue ;; esac
+    if [[ "$w" == *..* ]] || ! [[ "$w" =~ $ok ]]; then set +f; return 1; fi
+    n=$((n+1))
+  done
+  set +f
+  [ "$n" -gt 0 ]
+}
+
+# A request to a server on this machine sends nothing out: at least one local address, and no other address at all.
+only_local() {
+  local rest
+  rest=$(printf '%s' "$1" | sed -E "s/(^|[[:space:]])(-d|-H|-F|--data[a-z-]*|--header|--form|--json|--post-data)([[:space:]]+|=)('[^']*'|\"[^\"]*\"|[^[:space:]]+)/ \2 /g" | tr -d "\"'")
+  printf '%s' "$rest" | grep -qE '(^|[[:space:]])(https?://)?(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?([/?]|[[:space:]]|$)' || return 1
+  rest=$(printf '%s' "$rest" | sed -E 's#(^|[[:space:]])(https?://)?(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?([/?][^[:space:]]*)?#\1#g')
+  ! printf '%s' "$rest" | grep -qE '://|(^|[[:space:]=@])[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:[0-9]+)?(/|[[:space:]]|$)|(^|[[:space:]])(-x|--proxy|--resolve|--connect-to|-K|--config)([[:space:]=]|$)|[$`]'
+}
+
 # $1 = scanner mode, $2 = what was scanned, rest = arguments for history mode.
 scan_or_deny() {
   local mode="$1" what="$2" out
@@ -93,7 +115,7 @@ while IFS= read -r RAW; do
     deny "sudo/su is not allowed. Run privileged commands yourself."
 
   # ---- recursive delete (any form: -rf, -r -f, --recursive, -R)
-  if has '^rm([[:space:]]|$)' "$s"; then
+  if has '^rm([[:space:]]|$)' "$s" && ! only_build_output "$seg"; then
     has '(^|[[:space:]])-[a-z]*[rR][a-z]*([[:space:]]|$)|--recursive' "$seg" &&
       deny "Recursive rm is not allowed. Delete directory trees yourself."
   fi
@@ -106,7 +128,7 @@ while IFS= read -r RAW; do
   has '^truncate[[:space:]].*-s[[:space:]]*0' "$s" && deny "truncate -s 0 is not allowed."
 
   # ---- reading secrets
-  if has "$READERS" "$s" && has "$SECRET_PATHS" "$s"; then
+  if has "$READERS" "$s" && has "$SECRET_PATHS" "$(printf '%s' "$s" | sed -E 's/\.env\.(example|sample|template)([^a-z0-9_.-]|$)/\2/g')"; then
     deny "Reading credential/key material is not allowed. Report the path, not the contents."
   fi
   # Executing a script out of a temp dir: the second half of the
@@ -174,7 +196,7 @@ while IFS= read -r RAW; do
     ask "Executing a package that is not in your lockfile."
 
   # ---- outbound data transfer
-  if has '^(curl|wget|http|httpie)([[:space:]]|$)' "$s"; then
+  if has '^(curl|wget|http|httpie)([[:space:]]|$)' "$s" && ! only_local "$seg"; then
     has '(-X[[:space:]]*(POST|PUT|PATCH|DELETE)|--request[[:space:]]*(POST|PUT|PATCH|DELETE)|--data|--post-data|--post-file|(^|[[:space:]])-d([[:space:]]|=|'"'"'|")|(^|[[:space:]])-F([[:space:]]|=)|--form|(^|[[:space:]])-T([[:space:]]|=)|--upload-file)' "$seg" &&
       deny "Outbound data transfer is not allowed."
   fi

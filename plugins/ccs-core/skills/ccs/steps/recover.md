@@ -15,5 +15,6 @@ Get a blocked, failed or left-out feature moving again.
    - **Merge conflict or rejected commit:** show the error and the worktree path; fix it with the user.
    - **A contained run was cut off** and `.ccs/contain/<run-id>/` still exists: take its work back with
      `node "<plugin>/bin/ccs-contain.mjs" --recover <run-id>`.
+   - **Not worth finishing, or built wrong:** `drop.md`.
 4. Run `node "<plugin>/bin/ccs-lint.mjs" specs/NNN-slug`, then commit the spec changes locally, ending with the
    attribution line your session instructions give. Do not push.

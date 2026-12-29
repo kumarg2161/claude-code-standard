@@ -6,6 +6,7 @@ import { run } from './proc.mjs';
 import { git } from './git.mjs';
 import { parseTasks, waitingOnHuman } from './tasks.mjs';
 import { outageKind } from './outage.mjs';
+import { costOf } from './cost.mjs';
 
 export function parseVerdict(text) {
   const m = [...String(text || '').matchAll(/^\s*Verdict:\s*(APPROVED|CHANGES-REQUIRED)\s*$/gim)].pop();
@@ -83,7 +84,7 @@ function systemPrompt(pluginRoot) {
   return raw.replace(/^---[\s\S]*?---\s*/, '');
 }
 
-export async function reviewOnce({ wt, feature, base, round, runDir, cfg, pluginRoot, notes, checks }) {
+export async function reviewOnce({ wt, feature, base, round, runDir, cfg, pluginRoot, notes, checks, batch }) {
   const prompt = await buildReviewPrompt({ wt, feature, base, notes, checks });
   const sys = systemPrompt(pluginRoot);
   const asked = cfg.reviewModel || agentModel(pluginRoot) || cfg.model;
@@ -107,7 +108,7 @@ export async function reviewOnce({ wt, feature, base, round, runDir, cfg, plugin
     if (asked) args.push('--model', asked);
     const r = await run(cfg.claudeBin, args, { cwd: wt, baseEnv: cfg.modelEnv, input: prompt, timeoutMs: cfg.reviewTimeoutMs, graceMs: 15000 });
     writeFileSync(join(logs, `review-r${round}.claude.json`), r.stdout);
-    try { const j = JSON.parse(r.stdout); text = String(j.result || ''); cost = j.total_cost_usd || 0; model = Object.keys(j.modelUsage || {}).join(', ') || asked; } catch { text = r.stdout; }
+    try { const j = JSON.parse(r.stdout); text = String(j.result || ''); cost = j.total_cost_usd || 0; model = Object.keys(j.modelUsage || {}).join(', ') || asked; } catch { text = r.stdout; cost = costOf(r, Math.max(0.5, cfg.reviewBudget)); }
     reviewer = 'claude';
     const outage = outageKind(r.stdout);
     if (outage) return { reviewer, outage, costUsd: 0, stdout: r.stdout };
@@ -116,6 +117,6 @@ export async function reviewOnce({ wt, feature, base, round, runDir, cfg, plugin
   const parsed = parseVerdict(text);
   const rel = `specs/${feature}/review/pr-review-round${round}.md`;
   mkdirSync(join(wt, 'specs', feature, 'review'), { recursive: true });
-  writeFileSync(join(wt, rel), `<!-- reviewer: ${reviewer}; round ${round}; produced by a fresh session that saw only spec, plan, contracts, constitution and the diff -->\n${text}\n`);
+  writeFileSync(join(wt, rel), `<!-- reviewer: ${reviewer}; round ${round}; batch: ${batch}; produced by a fresh session that saw only spec, plan, contracts, constitution and the diff -->\n${text}\n`);
   return { reviewer, model, ...parsed, costUsd: cost, artifact: rel, note, text };
 }

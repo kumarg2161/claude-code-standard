@@ -17,7 +17,7 @@ if git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
     n=$((10#$n)); [ "$n" -gt "$max" ] && max=$n
   done
   for ref in $(git -C "$ROOT" for-each-ref --format='%(refname)' 'refs/remotes' 2>/dev/null); do
-    case "$ref" in */HEAD|*/main|*/master|*/develop|*/ccs/*) ;; *) continue ;; esac
+    case "$ref" in */HEAD) continue ;; esac
     for n in $( { printf '%s\n' "$ref" | sed -nE 's#.*/ccs/([0-9]+)-.*#\1#p'
                   git -C "$ROOT" ls-tree -d --name-only "$ref" specs/ 2>/dev/null | sed -nE 's#^specs/([0-9]+)-.*#\1#p'; } ); do
       n=$((10#$n)); [ "$n" -gt "$max" ] && max=$n

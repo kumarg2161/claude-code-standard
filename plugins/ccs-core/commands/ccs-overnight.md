@@ -13,7 +13,7 @@ This command never starts the run itself (it can take hours and must outlive thi
    - A model credential for the container: `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) is set,
      or the user has a `--credential-file`. Never print its value or write it yourself.
    - `gh auth status` and `git remote get-url origin`: only needed later, to raise the PR. Report them, do not stop on them.
-   - If `git rev-list --count HEAD..@{upstream}` is above 0, warn that the local base is behind: the run would miss what was merged.
+   - Run `git fetch -q` (say so if it fails). If `git rev-list --count HEAD..@{upstream}` is then above 0, warn that the local base is behind: the run would miss what was merged.
    - Current branch is the integration branch and `git status --porcelain` is empty: the runner branches from the
      **committed** base, so approved specs must be committed there.
    - `"${CLAUDE_PLUGIN_ROOT}/scripts/feature-status.sh"`: list features. Only `APPROVED` ones will run; say which are not and why.

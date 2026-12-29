@@ -33,6 +33,8 @@ const specsDir = dirname(resolve(dir)), self = basename(resolve(dir));
 const siblings = new Map(readdirSync(specsDir).filter(d => /^\d{3,}-/.test(d) && existsSync(join(specsDir, d, 'spec.md')))
   .map(d => [d, parseDepends(readFileSync(join(specsDir, d, 'spec.md'), 'utf8'))]));
 for (const n of parseDepends(spec)) if (![...siblings.keys()].some(d => d !== self && d.startsWith(`${n}-`))) E('spec', `"Depends on" names unknown feature ${n}`);
+const twins = [...siblings.keys()].filter(d => d !== self && d.split('-')[0] === self.split('-')[0]);
+if (twins.length) E('spec', `feature number ${self.split('-')[0]} is also used by ${twins.join(', ')}; renumber one`);
 if (orderFeatures(siblings).cyclic.includes(self)) E('spec', '"Depends on" lines form a cycle');
 
 // ---- tasks

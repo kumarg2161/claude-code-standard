@@ -15,6 +15,7 @@ import { takeLock } from './lib/lock.mjs';
 import { findPlugins, pluginName } from './lib/plugins.mjs';
 import { refsUnder, importBranches, copyRecords, importState, foreignCheckouts } from './lib/handback.mjs';
 import { Ledger } from './lib/ledger.mjs';
+import { syncBatch } from './lib/sync.mjs';
 import { writeReport } from './ccs-report.mjs';
 
 const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -48,6 +49,21 @@ export function dockerArgs({ name, network, image, plugins, io, env, user }) {
     image, 'node', '/opt/ccs/plugins/ccs-core/container/entry.mjs'];
 }
 
+// .claude/ccs-run.json, as far as the host needs it. Values that reach docker are checked.
+export function projectSettings(repo) {
+  let o = {};
+  const file = join(repo, '.claude/ccs-run.json');
+  if (existsSync(file)) { try { o = JSON.parse(readFileSync(file, 'utf8')) || {}; } catch { die(`.claude/ccs-run.json is not valid JSON`); } }
+  const node = o.container?.node == null ? null : String(o.container.node);
+  if (node && !/^\d+(\.\d+){0,2}$/.test(node)) die(`container.node must be a version number, such as "24"`);
+  const dockerfile = o.container?.dockerfile || null;
+  if (dockerfile && (!resolve(repo, dockerfile).startsWith(`${repo}/`) || !existsSync(join(repo, dockerfile)))) die(`container.dockerfile must name a file inside the repository`);
+  const egress = [o.egress || []].flat().map(String);
+  const bad = egress.find(h => !/^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(h));
+  if (bad) die(`not a host name in "egress": ${bad}`);
+  return { node, dockerfile, egress, passEnv: o.passEnv || [] };
+}
+
 async function main() {
   const c = parseArgs(process.argv.slice(2));
   const repo = await G.toplevel(c.repo);
@@ -77,15 +93,31 @@ async function main() {
 
   const base = c.base || await G.defaultBase(repo);
   if (!base || !(await G.branchExists(repo, base))) die(`base branch not found (${base}); pass --base`);
+  if (!c.dryRun) {
+    const s = await syncBatch(repo);
+    if (s.message) console.log(s.message);
+    if (!s.ok && !s.offline) die(s.message);
+  }
   const runId = c.runId || new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   const id = runId.toLowerCase().replace(/[^a-z0-9]/g, '');
 
+  const settings = projectSettings(repo);
+  c.egress.push(...settings.egress);
   const version = JSON.parse(readFileSync(join(PLUGIN, '.claude-plugin/plugin.json'), 'utf8')).version;
-  const recipe = createHash('sha256').update(readFileSync(join(PLUGIN, 'container/Dockerfile'))).digest('hex').slice(0, 8);
-  const image = `ccs-runner:${version}-${recipe}`; // a changed Dockerfile builds a new image
-  if ((await docker('image', 'inspect', image)).code !== 0) {
-    console.log(`Building ${image} (first run only)...`);
-    execFileSync('docker', ['build', '-t', image, join(PLUGIN, 'container')], { stdio: 'inherit' });
+  const build = async (tag, file, context, args = []) => {
+    if ((await docker('image', 'inspect', tag)).code === 0) return tag;
+    console.log(`Building ${tag} (first run only)...`);
+    execFileSync('docker', ['build', '-t', tag, '-f', file, ...args.flatMap(a => ['--build-arg', a]), context], { stdio: 'inherit' });
+    return tag;
+  };
+  const hash = (...parts) => createHash('sha256').update(parts.join('\0')).digest('hex').slice(0, 8);
+  const recipe = readFileSync(join(PLUGIN, 'container/Dockerfile'), 'utf8');
+  const nodeArgs = settings.node ? [`NODE_VERSION=${settings.node}`] : [];
+  // A changed Dockerfile or Node version builds a new image.
+  let image = await build(`ccs-runner:${version}-${hash(recipe, ...nodeArgs)}`, join(PLUGIN, 'container/Dockerfile'), join(PLUGIN, 'container'), nodeArgs);
+  if (settings.dockerfile) { // a project's own tools, built on top: `ARG CCS_BASE` then `FROM ${CCS_BASE}`
+    const file = join(repo, settings.dockerfile);
+    image = await build(`ccs-project:${hash(image, readFileSync(file, 'utf8'))}`, file, dirname(file), [`CCS_BASE=${image}`]);
   }
 
   await run('bash', [join(PLUGIN, 'scripts/ensure-ignored.sh')], { cwd: repo, timeoutMs: 15000 });
@@ -103,7 +135,7 @@ async function main() {
   writeFileSync(join(io, 'host.json'), JSON.stringify({ base, sent: [...sent] })); // outside what the container can see
   writeFileSync(join(io, 'in/job.json'), JSON.stringify({ base, runId, user, args: [...c.args, ...packArgs] }));
 
-  let pass = []; try { pass = JSON.parse(readFileSync(join(repo, '.claude/ccs-run.json'), 'utf8')).passEnv || []; } catch { /* none */ }
+  const pass = settings.passEnv;
   const proxyUrl = 'http://ccs-proxy:3128';
   const passed = Object.keys(process.env).filter(k => pass.some(p => (p.endsWith('*') ? k.startsWith(p.slice(0, -1)) : k === p)));
   const env = [...creds, ...passed,
@@ -112,7 +144,7 @@ async function main() {
     `YARN_HTTP_PROXY=${proxyUrl}`, `YARN_HTTPS_PROXY=${proxyUrl}`, // Yarn 2+ ignores the variables above
     'NO_PROXY=localhost,127.0.0.1,::1', 'no_proxy=localhost,127.0.0.1,::1', // tests talk to their own servers
     'COREPACK_NPM_REGISTRY=https://registry.npmjs.org', 'COREPACK_ENABLE_DOWNLOAD_PROMPT=0',
-    'NODE_USE_ENV_PROXY=1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1',
+    `CCS_PROXY=${proxyUrl}`, 'NODE_USE_ENV_PROXY=1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1',
     'NODE_OPTIONS=--disable-warning=UNDICI-EHPA', // that warning floods every log
     ...(pass.length ? [`CCS_PASS_ENV=${pass.join(',')}`] : [])];
 

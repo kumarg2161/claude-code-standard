@@ -5,9 +5,11 @@ import { isMain } from '../bin/lib/proc.mjs';
 
 const allowed = (process.env.CCS_ALLOW_HOSTS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 const ok = host => allowed.some(a => (a.startsWith('*.') ? host.endsWith(a.slice(1)) : host === a));
-const deny = what => console.log(`denied ${what}`);
+const denied = new Set();
+const deny = what => { denied.add(what); console.log(`denied ${what}`); };
 
 const server = http.createServer((req, res) => { // plain http
+  if (req.url === '/_ccs/denied') { res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify([...denied].slice(0, 50))); return; }
   let url; try { url = new URL(req.url); } catch { res.writeHead(400).end(); return; }
   if (!ok(url.hostname.toLowerCase()) || (url.port || '80') !== '80') { deny(url.host); res.writeHead(403).end('host not allowed\n'); return; }
   const out = http.request(url, { method: req.method, headers: req.headers }, r => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });

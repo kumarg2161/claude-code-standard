@@ -11,6 +11,7 @@ import { run, tail } from './lib/proc.mjs';
 import { readState, pendingFeatures } from './lib/batch.mjs';
 import { waitingOnHuman } from './lib/tasks.mjs';
 import { parseVerdict } from './lib/review.mjs';
+import { syncBatch } from './lib/sync.mjs';
 
 const die = (msg, code = 1) => { console.error(msg); process.exit(code); };
 const round = path => Number((path.match(/round(\d+)/) || [])[1] || 0);
@@ -82,6 +83,9 @@ async function main() {
     if (!hasOrigin) die('no "origin" remote to push to');
     const f = await G.git(repo, ['fetch', '-q', 'origin', base], { timeoutMs: 180000 });
     if (f.code !== 0) die(`not pushed: could not fetch ${base} from origin, so what would be pushed cannot be checked: ${tail(f.stderr, 3)}`);
+    const s = await syncBatch(repo);
+    if (!s.ok) die(`not pushed: ${s.message}`);
+    if (s.message) console.log(s.message);
   }
   const upstream = await G.gitOut(repo, ['rev-parse', '-q', '--verify', `refs/remotes/origin/${base}`]) ? `origin/${base}` : base;
   const range = `${upstream}..${branch}`;

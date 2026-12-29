@@ -2,13 +2,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync, mkdirSync, chmodSync, rmSync, mkdtempSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { g, makeRepo, oneTask, run, runner, feature, callsOf, ledgerOf, inBranch, TASKS, PR } from './helpers.mjs';
 import { parseTasks } from '../plugins/ccs-core/bin/lib/tasks.mjs';
 import { installPlan } from '../plugins/ccs-core/bin/lib/install.mjs';
+import { costOf, overBudget } from '../plugins/ccs-core/bin/lib/cost.mjs';
+import { syncBatch } from '../plugins/ccs-core/bin/lib/sync.mjs';
+import { projectSettings } from '../plugins/ccs-core/bin/ccs-contain.mjs';
 import { parseVerdict } from '../plugins/ccs-core/bin/lib/review.mjs';
 import { changedFiles, testSettingChanges, untested } from '../plugins/ccs-core/bin/lib/gate.mjs';
 import { outageKind } from '../plugins/ccs-core/bin/lib/outage.mjs';
@@ -288,4 +291,78 @@ test('an error status from the CLI decides what kind of problem it was', () => {
   assert.equal(kind('Request rejected', 403), 'account');
   assert.equal(kind('Something went wrong', 529), 'retry');
   assert.equal(kind('the handler answers 500', null), null);
+});
+
+test('a session that reports no cost is charged its budget, and one that hit its cap is not retried', () => {
+  assert.equal(costOf({ stdout: '' }, 5), 5);
+  assert.equal(costOf({ stdout: '{"total_cost_usd":0}' }, 5), 0);
+  assert.equal(costOf({ spawnError: true, stdout: '' }, 5), 0);
+  assert.equal(overBudget('{"subtype":"error_max_budget_usd"}'), true);
+  assert.equal(overBudget('{"subtype":"success"}'), false);
+});
+
+const drop = (d, ...a) => spawnSync('node', [join(root, 'plugins/ccs-core/bin/ccs-drop.mjs'), ...a, '--repo', d], { encoding: 'utf8' });
+const twoFeatures = () => {
+  const { d } = makeRepo({ tasks: oneTask('T001') });
+  mkdirSync(join(d, 'specs/002-next'), { recursive: true });
+  writeFileSync(join(d, 'specs/002-next/spec.md'), '# Feature Spec: Next\n\n- **Status:** APPROVED\n- **FR-001:** MUST\n');
+  writeFileSync(join(d, 'specs/002-next/plan.md'), '# Plan\n');
+  writeFileSync(join(d, 'specs/002-next/tasks.md'), oneTask('T009'));
+  commitAll(d, 'second');
+  return d;
+};
+
+test('dropping one feature takes only its work out of the batch, and keeps a copy', async () => {
+  const d = twoFeatures();
+  assert.equal((await run(d, 'r1').done).code, 0);
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'src/T001.txt') && inBranch(d, 'ccs/batch-r1', 'src/T009.txt'));
+  const r = drop(d, '002'); assert.equal(r.status, 0, r.stderr);
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'src/T001.txt')); assert.ok(!inBranch(d, 'ccs/batch-r1', 'src/T009.txt'));
+  assert.match(readFileSync(join(d, 'specs/002-next/spec.md'), 'utf8'), /Status:\*\* DROPPED/);
+  assert.match(g(d, 'for-each-ref', 'refs/ccs-backup'), /002-next-/);
+  assert.equal((await run(d, 'r2').done).code, 0);
+  assert.ok(!inBranch(d, 'ccs/batch-r1', 'src/T009.txt'));
+});
+
+test('clearing the only feature removes the batch, and the next run builds and reviews it afresh', async () => {
+  const d = solo();
+  assert.equal((await run(d, 'r1').done).code, 0);
+  const r = drop(d, '001', '--redo'); assert.equal(r.status, 0, r.stderr);
+  assert.equal(g(d, 'branch', '--list', 'ccs/*'), '');
+  const again = run(d, 'r2'); assert.equal((await again.done).code, 0);
+  assert.equal(reviews(again.logs.claude).length, 1);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
+});
+
+test('a rejected batch started again does not reuse its old approval', async () => {
+  const d = solo();
+  assert.equal((await run(d, 'r1').done).code, 0);
+  const again = runner(d, ['--budget-usd', '20', '--run-id', 'r2', '--new-batch']); assert.equal((await again.done).code, 0);
+  assert.equal(reviews(again.logs.claude).length, 1);
+});
+
+test('commits a colleague pushed to the batch are taken in, not lost or in the way', async () => {
+  const { d, origin } = makeRepo({ tasks: oneTask('T001'), withOrigin: true });
+  assert.equal((await run(d, 'r1').done).code, 0);
+  g(d, 'push', '-q', 'origin', 'ccs/batch-r1');
+  const other = mkdtempSync(join(tmpdir(), 'ccs-other-'));
+  g(other, 'clone', '-q', origin, '.'); g(other, 'config', 'user.email', 'o@o'); g(other, 'config', 'user.name', 'o');
+  g(other, 'checkout', '-q', 'ccs/batch-r1'); writeFileSync(join(other, 'colleague.md'), 'x\n'); commitAll(other, 'review fix'); g(other, 'push', '-q');
+  const s = await syncBatch(d);
+  assert.equal(s.ok, true, s.message); assert.ok(inBranch(d, 'ccs/batch-r1', 'colleague.md'));
+  writeFileSync(join(other, 'colleague.md'), 'theirs\n'); commitAll(other, 'more'); g(other, 'push', '-q');
+  const mine = join(d, '.ccs/worktrees/batch'); // the run left the batch checked out here
+  writeFileSync(join(mine, 'colleague.md'), 'mine\n'); commitAll(mine, 'mine');
+  assert.match((await syncBatch(d)).message, /conflicts/);
+  assert.equal(g(mine, 'status', '--porcelain'), '');
+});
+
+test('project settings: prepare runs before the gate, and only safe values reach docker', async () => {
+  const d = solo(); mkdirSync(join(d, '.claude'), { recursive: true });
+  writeFileSync(join(d, '.claude/ccs-run.json'), JSON.stringify({ prepare: 'echo ready > prepared.txt', egress: ['binaries.prisma.sh'], container: { node: '24' } }));
+  writeFileSync(join(d, '.gitignore'), 'prepared.txt\n');
+  writeFileSync(join(d, 'test.js'), "require('fs').readFileSync('prepared.txt')\n"); commitAll(d, 'settings');
+  assert.deepEqual(projectSettings(d), { node: '24', dockerfile: null, egress: ['binaries.prisma.sh'], passEnv: [] });
+  assert.equal((await run(d, 'r1').done).code, 0);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
 });

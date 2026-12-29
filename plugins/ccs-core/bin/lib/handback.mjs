@@ -83,6 +83,9 @@ export function importState(file, repo, base) {
   if (!/^ccs\/batch-[\w.-]+$/.test(s?.branch || '') || s.base !== base) return false;
   const leftOut = Object.fromEntries(Object.entries(s.leftOut || {}).filter(([k, v]) => /^[\w.-]+$/.test(k) && typeof v === 'string'));
   mkdirSync(join(repo, '.ccs'), { recursive: true });
-  writeFileSync(join(repo, '.ccs', 'batch.json'), JSON.stringify({ branch: s.branch, base, leftOut }, null, 2));
+  const sha = x => /^[0-9a-f]{40,64}$/.test(x);
+  const ranges = Object.fromEntries(Object.entries(s.ranges || {}).filter(([k, v]) => /^[\w.-]+$/.test(k) && Array.isArray(v))
+    .map(([k, v]) => [k, v.filter(r => Array.isArray(r) && r.length === 2 && r.every(sha))]));
+  writeFileSync(join(repo, '.ccs', 'batch.json'), JSON.stringify({ branch: s.branch, base, leftOut, ranges }, null, 2));
   return true;
 }

@@ -23,3 +23,9 @@ Initialise this repository for the ccs workflow. Idempotent: never overwrite an 
    (their commands `ccs-backend-ts-init` etc. appear in your command list) and run each installed pack's
    init command now, with the Skill tool. Do not guess which are installed.
 7. **Report** what was created, what already existed, and the detected components. Commit nothing.
+
+## Guard rails the toolkit cannot provide
+
+Check and tell the user, without changing anything: is there a CI workflow (`.github/workflows/`) that runs the tests,
+and is the main branch protected (`gh api repos/{owner}/{repo}/branches/<base>/protection`)? If either is missing or
+cannot be checked, say so plainly: unattended work must not reach the main branch without CI and a human review.
