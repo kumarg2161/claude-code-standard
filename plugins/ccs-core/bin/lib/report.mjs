@@ -56,7 +56,7 @@ ${verdictBanner}
   const tiles = `<h2>Summary</h2><div class="grid">${tile(counts.DONE, 'Done')}${tile(counts.FAILED, 'Failed')}${tile(counts.BLOCKED, 'Blocked')}${tile(counts['SKIPPED-HUMAN'], 'Human tasks')}${tile(counts['NOT-STARTED'], 'Not started')}${tile(counts['ALREADY-DONE'], 'Already done')}${tile(total, 'Tasks in scope')}${tile(s.features.length, 'Features')}</div>`;
 
   const featureHtml = s.features.map(f => {
-    const rev = f.reviews.length ? f.reviews.map(r => `<tr><td>${esc(r.round)}</td><td>${esc(r.reviewer)}</td><td>${badge(r.verdict || 'NONE')}</td>
+    const rev = f.reviews.length ? f.reviews.map(r => `<tr><td>${esc(r.round)}</td><td>${esc(r.reviewer)}${r.model ? ` <span class="note">${esc(r.model)}</span>` : ''}</td><td>${badge(r.verdict || 'NONE')}</td>
 <td class="num">${esc(r.counts.CRITICAL ?? 0)}</td><td class="num">${esc(r.counts.HIGH ?? 0)}</td><td class="num">${esc(r.counts.MEDIUM ?? 0)}</td><td class="num">${esc(r.counts.LOW ?? 0)}</td>
 <td class="mono">${esc(r.artifact || '')}${r.note ? ` <span class="note">${esc(r.note)}</span>` : ''}</td></tr>`).join('')
       : '<tr><td colspan="8" class="note">No review ran for this feature.</td></tr>';

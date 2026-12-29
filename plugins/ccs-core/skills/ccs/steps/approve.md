@@ -6,7 +6,8 @@ This is the only approval gate before unattended work. Be strict.
 2. Read `specs/NNN-slug/analysis.md`. It must exist, be newer than `tasks.md`/`plan.md`/`spec.md`, and end
    with `VERDICT: READY`. Otherwise run `<plugin>/skills/ccs/steps/analyze.md` first.
 3. Show the user, in chat: the user stories, every `autonomy: auto` task (id, component, title), every
-   `human` task with its reason, and the Assumptions from `spec.md` and `plan.md`. Ask for explicit approval
+   `human` task with its reason, every `auto` task that carries a `(reason: ...)` (it overrides the risk check: name
+   it separately and say what was overridden), and the Assumptions from `spec.md` and `plan.md`. Ask for explicit approval
    with AskUserQuestion ("Approve for autonomous runs" / "Not yet").
 4. On approval only: set `Status: APPROVED` in `spec.md`, add `- **Approved:** <date>`.
 5. Commit locally: `git add specs/NNN-slug .specify` and

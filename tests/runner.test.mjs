@@ -1,7 +1,7 @@
 // Integration tests: real ccs-run.mjs + real git + fake claude/gh. No network, no spend.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync, readdirSync, chmodSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -296,4 +296,17 @@ test('entry point: the runner also starts from a symlinked path with a space', a
   symlinkSync(join(here, '../plugins/ccs-core'), link);
   const out = execFileSync('node', [join(link, 'bin/ccs-run.mjs'), '--help'], { encoding: 'utf8' });
   assert.match(out, /--budget-usd/);
+});
+
+test('ccs-pr: what travels with the PR from the local base is checked and listed', async () => {
+  const { d, origin } = makeRepo({ tasks: oneTask('T001'), withOrigin: true });
+  writeFileSync(join(d, 'keys.ts'), `export const id = 'AKIA${'ABCDEFGHIJKLMNOP'}';\n`);
+  g(d, 'add', '-A'); g(d, 'commit', '-q', '-m', 'local only');
+  assert.equal((await run(d, 'r1').done).code, 0);
+  const env = { ...process.env, PATH: `${GHDIR}:${process.env.PATH}` };
+  const pr = (...a) => spawnSync('node', [PR, '--repo', d, ...a], { cwd: d, env, encoding: 'utf8' });
+  assert.match(pr('--summary').stdout, /not on GitHub yet:\n- \w+ local only/);
+  const refused = pr();
+  assert.notEqual(refused.status, 0); assert.match(refused.stderr, /possible secrets/);
+  assert.equal(g(origin, 'branch', '--list', 'ccs/*'), '');
 });

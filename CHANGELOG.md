@@ -5,6 +5,23 @@ versions follow [SemVer](https://semver.org/). All four plugins share one versio
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
+### Production-readiness review (breaking)
+- The PR script compares with the base branch on GitHub, so unpushed local commits are scanned and listed. It takes in
+  commits others pushed to the batch first. The commit guard covers `git add && git commit` and `commit -a`, and scans on push.
+- A package with its own manifest needs its own test command; added `.only`/`.skip` needs acceptance; gates run with `CI=1`.
+- The review uses the model its agent file names (Opus) unless `--review-model` is given. Bold severities count.
+- Login, payment and data-deletion wording is no longer `auto` without a written reason.
+- A review that asked for changes is fixed on the next run; failed attempts keep a patch; an expired token stops the run.
+- New: PR feedback and drop/redo steps, `bin/ccs-drop.mjs`, and `container`, `egress` and `prepare` settings in
+  `.claude/ccs-run.json`. The CLI version in the image is pinned.
+- A run where every task failed exits non-zero. A session with no reported cost is charged its cap.
+- The Bash guard allows a plain `curl` to one local address, reading `.env.example`, and deleting `node_modules`, `dist` or
+  `coverage`. The commit and push scans also cover staged-then-edited content, `git add -f`, refspecs and `git -C`.
+- A project Dockerfile must be under `.claude/`, and the network proxy always runs on the toolkit's own image.
+- A failing `prepare` is a red gate, not a lost feature. A run that could do nothing exits non-zero.
+
 ### After the first pilot
 - Open review findings are listed in the report and the PR description.
 - An approved feature with MEDIUM findings gets one fix round, kept only if the checks pass and it is approved again.
@@ -117,7 +134,8 @@ First release of the plugin layout. Replaces the installer-based `base/` + `pipe
 - Not yet run on a real TypeScript/React/Expo monorepo, a real GitHub PR, the Codex reviewer, the marketplace install flow,
   the launchd template, or native Windows. See README "Status".
 
-[Unreleased]: https://github.com/kumarg2161/claude-code-standard/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/kumarg2161/claude-code-standard/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/kumarg2161/claude-code-standard/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/kumarg2161/claude-code-standard/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/kumarg2161/claude-code-standard/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kumarg2161/claude-code-standard/releases/tag/v0.1.0

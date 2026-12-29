@@ -33,6 +33,8 @@ const specsDir = dirname(resolve(dir)), self = basename(resolve(dir));
 const siblings = new Map(readdirSync(specsDir).filter(d => /^\d{3,}-/.test(d) && existsSync(join(specsDir, d, 'spec.md')))
   .map(d => [d, parseDepends(readFileSync(join(specsDir, d, 'spec.md'), 'utf8'))]));
 for (const n of parseDepends(spec)) if (![...siblings.keys()].some(d => d !== self && d.startsWith(`${n}-`))) E('spec', `"Depends on" names unknown feature ${n}`);
+const twins = [...siblings.keys()].filter(d => d !== self && d.split('-')[0] === self.split('-')[0]);
+if (twins.length) E('spec', `feature number ${self.split('-')[0]} is also used by ${twins.join(', ')}; renumber one`);
 if (orderFeatures(siblings).cyclic.includes(self)) E('spec', '"Depends on" lines form a cycle');
 
 // ---- tasks
@@ -41,7 +43,7 @@ problems.forEach(p => E(`tasks.md:${p.line}`, p.msg));
 if (!tasks.length) E('tasks', 'no tasks parsed from tasks.md');
 
 const ids = new Set();
-const RISKY = /\b(auth\w*|password|passwd|token|jwt|oauth|session|encrypt\w*|crypto\w*|secret|permission|rbac|acl|migrat\w*|schema change|visual|pixel|animation|layout|look and feel|brand)\b/i;
+const RISKY = /\b(auth\w*|password|passwd|token|jwt|oauth|session|encrypt\w*|crypto\w*|secret|permission|rbac|acl|migrat\w*|schema change|visual|pixel|animation|layout|look and feel|brand|log ?in|log[- ]?out|sign[- ]?(in|up)|cookie|bcrypt|argon2|payments?|charges? (the|a) |refunds?|billing|invoic\w*|stripe|paypal|checkout (page|flow|session)|(delet|remov|eras|wip|purg)\w* (all |the |a )?(user|customer|account)s?('s)? (data|records?|accounts?)|(delet|wip|purg)\w* all |(drop|alter|truncate) (table|column)|database schema)\b/i;
 const components = (flag('--components') || '').split(',').map(s => s.trim()).filter(Boolean);
 
 for (const t of tasks) {

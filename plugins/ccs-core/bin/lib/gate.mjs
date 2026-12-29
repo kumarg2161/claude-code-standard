@@ -1,6 +1,6 @@
 // What the runner's own gate must not take on trust: that each changed component has a test command, and that the
 // feature did not quietly change how it is tested.
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { git, showFile } from './git.mjs';
 
@@ -13,6 +13,11 @@ const VERIFY = /(^|\/)\.claude\/verify\.json$/;
 const TOOL_CONFIG = /(^|\/)(\.[^/]+|[^/]+\.(config|rc)\.[cm]?[jt]s)$/;
 const NO_OP = /^\s*(true|:|exit 0|echo\b[^&|;]*)\s*$|--passWithNoTests/;
 const SCRIPT = /^(pre|post)?(test|lint|typecheck|type-check)(:|$)/;
+const DISABLED = [ // by language, so that `model.fit(x)` is not taken for a focused test
+  [/\.[cm]?[jt]sx?$/, /\b(?:it|test|describe)(?:\.\w+)*\.(?:only|skip)\b\s*[(.`]|(?<![.\w])(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(/],
+  [/\.py$/, /@(?:pytest\.mark|unittest)\.skip\b|\bpytest\.skip\s*\(/],
+  [/\.go$/, /\bt\.Skip(?:Now|f)?\(/],
+];
 
 // [status, path] for everything the branch changed. Renames are reported as such, so a moved test is not "deleted".
 export async function changedFiles(wt, base) {
@@ -26,12 +31,24 @@ export async function changedFiles(wt, base) {
   return out;
 }
 
-// Components with changed code that no test command covers. A command in a parent folder covers its children.
+// Components with changed code that no test command covers. A package with its own manifest needs its own command:
+// a root script such as `pnpm -r test` silently skips a package that has none.
 export function untested(wt, changes, rows) {
-  const tested = rows.filter(r => r.kind === 'test' || r.kind === 'suite').map(r => r.dir);
+  const tested = new Set(rows.filter(r => r.kind === 'test' || r.kind === 'suite').map(r => r.dir));
+  const read = p => { try { return JSON.parse(readFileSync(join(wt, p), 'utf8')); } catch { return null; } };
+  const verify = read('.claude/verify.json');
+  const listed = new Set((verify?.components || []).map(c => c?.dir || '.'));
+  const whole = !!verify && !verify.components; // the flat form is one command for the whole repository, by choice
+  const added = new Set(changes.filter(([s]) => s === 'A').map(([, f]) => f));
   const owner = file => { let d = dirname(file); while (d !== '.' && !MANIFESTS.some(m => existsSync(join(wt, d, m)))) d = dirname(d); return d; };
+  const covered = c => {
+    if (whole) return true;
+    const pkg = c === '.' ? 'package.json' : `${c}/package.json`;
+    if (added.has(pkg) && !listed.has(c) && NO_OP.test(read(pkg)?.scripts?.test || '')) return false; // a new package's empty test
+    return tested.has(c);
+  };
   const comps = new Set(changes.filter(([s, f]) => s !== 'D' && CODE.test(f) && !TOOL_CONFIG.test(f) && !/^(specs|docs|\.specify)\//.test(f)).map(([, f]) => owner(f)));
-  return [...comps].filter(c => !tested.some(t => t === '.' || c === t || c.startsWith(`${t}/`)));
+  return [...comps].filter(c => !covered(c));
 }
 
 // Changes to how existing code is tested: deleted or disabled tests, edited runner config, edited test scripts.
@@ -53,6 +70,10 @@ export async function testSettingChanges(wt, base, changes) {
   };
   for (const [status, path, old] of changes) {
     if (VERIFY.test(path)) { out.push(`${status === 'A' ? 'added' : 'changed'} ${path}`); continue; }
+    if (status !== 'D' && TEST_FILE.test(path)) { // a focused or skipped test passes while others never run
+      const diff = (await git(wt, ['diff', '-U0', '--no-color', '--no-ext-diff', '-M', from, 'HEAD', '--', ...(old ? [old] : []), path])).stdout;
+      if (diff.split('\n').some(l => l.startsWith('+') && !l.startsWith('+++') && DISABLED.some(([file, re]) => file.test(path) && re.test(l)))) out.push(`focused or skipped tests (.only/.skip) added in ${path}`);
+    }
     if (status === 'A') { // normal for a new component; suspicious where tests already ran
       const mixed = MIXED_CONFIG.test(path) && testsPart(path, await text('HEAD', path));
       if ((TEST_CONFIG.test(path) && !/conftest\.py$/.test(path) || mixed) && await testedAt(from, path)) out.push(`added test settings ${path}`);

@@ -25,6 +25,8 @@ If `.specify/memory/constitution.md` is missing, do `init.md` first, then carry 
 |---|---|
 | Empty | Resume (section 3) |
 | Raise or update the PR for overnight work | Section 5 |
+| Address review comments on that PR, or ask for a change to it | `pr-feedback.md` |
+| Drop a feature, or have it built again | `drop.md` |
 | Add, change or relax a project rule | `constitution.md` |
 | Drop or park the current work | `abandon.md` |
 | Says a human task is finished ("T001 is done") | `done.md` |

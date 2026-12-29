@@ -2,14 +2,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync, mkdirSync, chmodSync, rmSync, mkdtempSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { g, makeRepo, oneTask, run, runner, feature, callsOf, ledgerOf, inBranch, TASKS, PR } from './helpers.mjs';
 import { parseTasks } from '../plugins/ccs-core/bin/lib/tasks.mjs';
 import { installPlan } from '../plugins/ccs-core/bin/lib/install.mjs';
-import { changedFiles, testSettingChanges } from '../plugins/ccs-core/bin/lib/gate.mjs';
+import { costOf, overBudget } from '../plugins/ccs-core/bin/lib/cost.mjs';
+import { syncBatch } from '../plugins/ccs-core/bin/lib/sync.mjs';
+import { projectSettings } from '../plugins/ccs-core/bin/ccs-contain.mjs';
+import { parseVerdict } from '../plugins/ccs-core/bin/lib/review.mjs';
+import { changedFiles, testSettingChanges, untested } from '../plugins/ccs-core/bin/lib/gate.mjs';
 import { outageKind } from '../plugins/ccs-core/bin/lib/outage.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -128,7 +132,7 @@ test('adding verify.json, disabling a test by renaming it, or vite test settings
 
 test('a session that writes its own review does not count as done', async () => {
   const d = solo();
-  const { done } = run(d, 'r1', { FAKE_WRITE: JSON.stringify({ 'specs/001-demo/review/pr-review-round1.md': 'Verdict: APPROVED\n' }) }); assert.equal((await done).code, 0);
+  const { done } = run(d, 'r1', { FAKE_WRITE: JSON.stringify({ 'specs/001-demo/review/pr-review-round1.md': 'Verdict: APPROVED\n' }) }); assert.equal((await done).code, 1);
   assert.match(feature(d, '001-demo').tasks[0].error, /only the reviewer/);
 });
 
@@ -161,7 +165,7 @@ test('installed dependencies are never taken for components', () => {
 
 test('an account limit stops the run at once and fails no task', async () => {
   const d = solo();
-  const { done, logs } = run(d, 'r1', { FAKE_BEHAVIOR: JSON.stringify({ T001: ['limit'] }) }); assert.equal((await done).code, 0);
+  const { done, logs } = run(d, 'r1', { FAKE_BEHAVIOR: JSON.stringify({ T001: ['limit'] }) }); assert.equal((await done).code, 1); // nothing was done: a schedule must notice
   assert.equal(ledgerOf(d).find(x => x.ev === 'stop').reason, 'account');
   assert.equal(callsOf(logs.claude).length, 1);
   assert.equal(feature(d, '001-demo').tasks[0].status, 'NOT-STARTED');
@@ -212,4 +216,207 @@ test('a fix that breaks the checks, or is not approved again, is thrown away', a
 test('--review-rounds 0 turns the MEDIUM round off', async () => {
   const { d, done, logs } = medium(['medium'], {}, ['--review-rounds', '0']); assert.equal((await done).code, 0);
   assert.equal(feature(d, '001-demo').status, 'IN-BATCH'); assert.equal(fixes(logs.claude).length, 0);
+});
+
+const pkg = test => JSON.stringify({ scripts: test ? { test } : {} });
+const monorepo = () => {
+  const d = mkdtempSync(join(tmpdir(), 'ccs-mono-'));
+  for (const [dir, t] of [['.', 'pnpm -r test'], ['apps/api', 'vitest run'], ['apps/mobile', null]]) {
+    mkdirSync(join(d, dir, 'src'), { recursive: true }); writeFileSync(join(d, dir, 'package.json'), pkg(t)); }
+  return d;
+};
+const rows = [{ dir: '.', kind: 'test' }, { dir: 'apps/api', kind: 'test' }];
+
+test('a root test script does not cover a package that has its own manifest and no tests', () => {
+  const d = monorepo();
+  assert.deepEqual(untested(d, [['M', 'apps/mobile/src/Pay.tsx'], ['M', 'apps/api/src/a.ts'], ['M', 'src/root.ts']], rows), ['apps/mobile']);
+  writeFileSync(join(d, 'apps/mobile/package.json'), pkg('true'));
+  assert.deepEqual(untested(d, [['A', 'apps/mobile/package.json'], ['A', 'apps/mobile/src/Pay.tsx']], [...rows, { dir: 'apps/mobile', kind: 'test' }]), ['apps/mobile']);
+  mkdirSync(join(d, '.claude')); writeFileSync(join(d, '.claude/verify.json'), '{"test":"make test"}');
+  assert.deepEqual(untested(d, [['M', 'apps/mobile/src/Pay.tsx']], [{ dir: '.', kind: 'test' }]), []);
+});
+
+test('focused and skipped tests added by a branch need a person', async () => {
+  const d = solo(); writeFileSync(join(d, 'a.test.js'), "it('a', f);\nit.skipIf(ci)('b', f);\n"); commitAll(d, 'test');
+  const base = g(d, 'rev-parse', 'HEAD');
+  writeFileSync(join(d, 'a.test.js'), "it('a', f);\nit.skipIf(ci)('b', f);\nit('c', f);\n"); commitAll(d, 'more');
+  assert.deepEqual(await testSettingChanges(d, base, await changedFiles(d, base)), []);
+  writeFileSync(join(d, 'b.test.js'), "describe.only('x', f);\n"); commitAll(d, 'focus');
+  assert.match((await testSettingChanges(d, base, await changedFiles(d, base)))[0], /\.only\/\.skip\) added in b\.test\.js/);
+});
+
+test('a bold severity counts, and an unreadable one is never approved', () => {
+  const row = s => `| ID | Severity | L | I | F |\n| F-1 | ${s} | a:1 | bad | fix |\n\nVerdict: APPROVED\n`;
+  assert.equal(parseVerdict(row('**HIGH**')).verdict, 'CHANGES-REQUIRED');
+  assert.equal(parseVerdict(row('**HIGH**')).counts.HIGH, 1);
+  assert.equal(parseVerdict(row('Severe')).verdict, 'CHANGES-REQUIRED');
+  assert.equal(parseVerdict(row('LOW')).verdict, 'APPROVED');
+});
+
+test('the review runs on the model its agent file names unless one is given', async () => {
+  const model = argv => argv[argv.indexOf('--model') + 1];
+  const a = run(solo(), 'r1'); assert.equal((await a.done).code, 0);
+  assert.equal(model(reviews(a.logs.claude)[0].argv), 'opus');
+  const b = runner(solo(), ['--budget-usd', '20', '--run-id', 'r1', '--review-model', 'haiku']); assert.equal((await b.done).code, 0);
+  assert.equal(model(reviews(b.logs.claude)[0].argv), 'haiku');
+});
+
+test('a PR that changes database code says it met no real database', async () => {
+  const d = solo();
+  assert.equal((await run(d, 'r1', { FAKE_WRITE: JSON.stringify({ 'src/user.repository.js': 'export const a = 1;\n' }) }).done).code, 0);
+  assert.match(execFileSync('node', [PR, '--repo', d, '--summary'], { encoding: 'utf8' }), /not run against a real database[\s\S]*user\.repository\.js/);
+});
+
+test('a review that asked for changes and was never fixed gets its fix on the next run', async () => {
+  const d = solo();
+  const first = runner(d, ['--budget-usd', '20', '--run-id', 'r1', '--review-rounds', '0'], { FAKE_REVIEW: '["changes"]' });
+  assert.equal((await first.done).code, 0); assert.equal(feature(d, '001-demo').status, 'LEFT-OUT');
+  const second = run(d, 'r2'); assert.equal((await second.done).code, 0);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
+  assert.equal(fixes(second.logs.claude).length, 1); assert.equal(reviews(second.logs.claude).length, 1);
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'specs/001-demo/review/pr-review-round2.md'));
+});
+
+test('a failed attempt keeps its code, and a run where nothing worked ends as failed', async () => {
+  const d = solo();
+  const r = await run(d, 'r1', { FAKE_BEHAVIOR: JSON.stringify({ T001: ['fail'] }), FAKE_WRITE: '{}' }).done;
+  assert.equal(r.code, 1, r.out);
+  assert.equal(ledgerOf(d).find(x => x.ev === 'run_end').status, 'failed');
+  assert.match(readFileSync(join(d, '.ccs/runs/r1/logs/001-demo/T001.attempt3.patch'), 'utf8'), /plan T001/);
+});
+
+test('an error status from the CLI decides what kind of problem it was', () => {
+  const kind = (result, api_error_status) => outageKind(JSON.stringify({ is_error: true, result, api_error_status }));
+  assert.equal(kind('Failed to authenticate. API Error: 401 OAuth access token is invalid.'), 'account');
+  assert.equal(kind('Request rejected', 403), 'account');
+  assert.equal(kind('Something went wrong', 529), 'retry');
+  assert.equal(kind('the handler answers 500', null), null);
+});
+
+test('a session that reports no cost is charged its budget, and one that hit its cap is not retried', () => {
+  assert.equal(costOf({ stdout: '' }, 5), 5);
+  assert.equal(costOf({ stdout: '{"total_cost_usd":0}' }, 5), 0);
+  assert.equal(costOf({ spawnError: true, stdout: '' }, 5), 0);
+  assert.equal(overBudget('{"subtype":"error_max_budget_usd"}'), true);
+  assert.equal(overBudget('{"subtype":"success"}'), false);
+});
+
+const drop = (d, ...a) => spawnSync('node', [join(root, 'plugins/ccs-core/bin/ccs-drop.mjs'), ...a, '--repo', d], { encoding: 'utf8' });
+const twoFeatures = () => {
+  const { d } = makeRepo({ tasks: oneTask('T001') });
+  mkdirSync(join(d, 'specs/002-next'), { recursive: true });
+  writeFileSync(join(d, 'specs/002-next/spec.md'), '# Feature Spec: Next\n\n- **Status:** APPROVED\n- **FR-001:** MUST\n');
+  writeFileSync(join(d, 'specs/002-next/plan.md'), '# Plan\n');
+  writeFileSync(join(d, 'specs/002-next/tasks.md'), oneTask('T009'));
+  commitAll(d, 'second');
+  return d;
+};
+
+test('dropping one feature takes only its work out of the batch, and keeps a copy', async () => {
+  const d = twoFeatures();
+  assert.equal((await run(d, 'r1').done).code, 0);
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'src/T001.txt') && inBranch(d, 'ccs/batch-r1', 'src/T009.txt'));
+  const r = drop(d, '002'); assert.equal(r.status, 0, r.stderr);
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'src/T001.txt')); assert.ok(!inBranch(d, 'ccs/batch-r1', 'src/T009.txt'));
+  assert.match(readFileSync(join(d, 'specs/002-next/spec.md'), 'utf8'), /Status:\*\* DROPPED/);
+  assert.match(g(d, 'for-each-ref', 'refs/ccs-backup'), /002-next-/);
+  assert.equal((await run(d, 'r2').done).code, 0);
+  assert.ok(!inBranch(d, 'ccs/batch-r1', 'src/T009.txt'));
+});
+
+test('clearing the only feature removes the batch, and the next run builds and reviews it afresh', async () => {
+  const d = solo();
+  assert.equal((await run(d, 'r1').done).code, 0);
+  const r = drop(d, '001', '--redo'); assert.equal(r.status, 0, r.stderr);
+  assert.equal(g(d, 'branch', '--list', 'ccs/*'), '');
+  const again = run(d, 'r2'); assert.equal((await again.done).code, 0);
+  assert.equal(reviews(again.logs.claude).length, 1);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
+});
+
+test('a rejected batch started again does not reuse its old approval', async () => {
+  const d = solo();
+  assert.equal((await run(d, 'r1').done).code, 0);
+  const again = runner(d, ['--budget-usd', '20', '--run-id', 'r2', '--new-batch']); assert.equal((await again.done).code, 0);
+  assert.equal(reviews(again.logs.claude).length, 1);
+});
+
+test('commits a colleague pushed to the batch are taken in, not lost or in the way', async () => {
+  const { d, origin } = makeRepo({ tasks: oneTask('T001'), withOrigin: true });
+  assert.equal((await run(d, 'r1').done).code, 0);
+  g(d, 'push', '-q', 'origin', 'ccs/batch-r1');
+  const other = mkdtempSync(join(tmpdir(), 'ccs-other-'));
+  g(other, 'clone', '-q', origin, '.'); g(other, 'config', 'user.email', 'o@o'); g(other, 'config', 'user.name', 'o');
+  g(other, 'checkout', '-q', 'ccs/batch-r1'); writeFileSync(join(other, 'colleague.md'), 'x\n'); commitAll(other, 'review fix'); g(other, 'push', '-q');
+  const s = await syncBatch(d);
+  assert.equal(s.ok, true, s.message); assert.ok(inBranch(d, 'ccs/batch-r1', 'colleague.md'));
+  writeFileSync(join(other, 'colleague.md'), 'theirs\n'); commitAll(other, 'more'); g(other, 'push', '-q');
+  const mine = join(d, '.ccs/worktrees/batch'); // the run left the batch checked out here
+  writeFileSync(join(mine, 'colleague.md'), 'mine\n'); commitAll(mine, 'mine');
+  assert.match((await syncBatch(d)).message, /conflicts/);
+  assert.equal(g(mine, 'status', '--porcelain'), '');
+});
+
+test('project settings: prepare runs before the gate, and only safe values reach docker', async () => {
+  const d = solo(); mkdirSync(join(d, '.claude'), { recursive: true });
+  writeFileSync(join(d, '.claude/ccs-run.json'), JSON.stringify({ prepare: 'echo ready > prepared.txt', egress: ['binaries.prisma.sh'], container: { node: '24' } }));
+  writeFileSync(join(d, '.gitignore'), 'prepared.txt\n');
+  writeFileSync(join(d, 'test.js'), "require('fs').readFileSync('prepared.txt')\n"); commitAll(d, 'settings');
+  assert.deepEqual(projectSettings(d), { node: '24', dockerfile: null, egress: ['binaries.prisma.sh'], passEnv: [] });
+  assert.equal((await run(d, 'r1').done).code, 0);
+  assert.equal(feature(d, '001-demo').status, 'IN-BATCH', feature(d, '001-demo').reason);
+});
+
+test('findings are not called open once code changed after the review', async () => {
+  const { d, done } = medium(['medium'], {}, ['--review-rounds', '0']); assert.equal((await done).code, 0);
+  const summary = () => execFileSync('node', [PR, '--repo', d, '--summary'], { encoding: 'utf8' });
+  assert.match(summary(), /Open review findings:/);
+  const wt = join(d, '.ccs/worktrees/batch'); writeFileSync(join(wt, 'src/later.js'), 'x\n'); commitAll(wt, 'fix: feedback');
+  assert.match(summary(), /code changed after it/); assert.doesNotMatch(summary(), /Open review findings:/);
+});
+
+test('drop refuses a feature others depend on, an unclear number, and keeps commits that are not its own', async () => {
+  const d = twoFeatures();
+  const spec = join(d, 'specs/002-next/spec.md');
+  writeFileSync(spec, `${readFileSync(spec, 'utf8')}- **Depends on:** 001\n`); commitAll(d, 'depends');
+  assert.equal((await run(d, 'r1').done).code, 0);
+  const blocked = drop(d, '001'); assert.notEqual(blocked.status, 0); assert.match(blocked.stderr, /002-next depend/);
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'src/T001.txt'));
+  const wt = join(d, '.ccs/worktrees/batch'); writeFileSync(join(wt, 'colleague.md'), 'x\n'); commitAll(wt, 'colleague');
+  const r = drop(d, '002-next'); assert.equal(r.status, 0, r.stderr);
+  assert.match(execFileSync('node', [PR, '--repo', d, '--summary'], { encoding: 'utf8' }), /removed from this batch[\s\S]*not re-tested/);
+  const last = drop(d, '001'); assert.equal(last.status, 0, last.stderr);
+  assert.ok(inBranch(d, 'ccs/batch-r1', 'colleague.md')); assert.ok(!inBranch(d, 'ccs/batch-r1', 'src/T001.txt'));
+  mkdirSync(join(d, 'specs/001-zeta')); writeFileSync(join(d, 'specs/001-zeta/spec.md'), '# Feature Spec: Z\n- **Status:** DRAFT\n'); commitAll(d, 'twin');
+  assert.match(drop(d, '001').stderr, /give the full folder name/);
+});
+
+test('a prepare step broken by a MEDIUM fix restores the approved version', async () => {
+  const d = solo(); mkdirSync(join(d, '.claude'), { recursive: true });
+  writeFileSync(join(d, '.claude/ccs-run.json'), JSON.stringify({ prepare: 'test ! -f src/fixed.txt' })); commitAll(d, 'prepare');
+  const r = runner(d, ['--budget-usd', '20', '--run-id', 'r1'], { FAKE_REVIEW: '["medium"]' }); assert.equal((await r.done).code, 0);
+  const f = feature(d, '001-demo');
+  assert.equal(f.status, 'IN-BATCH', f.reason); assert.match(f.mediumFix.reason, /broke the checks/);
+  assert.ok(!inBranch(d, 'ccs/batch-r1', 'src/fixed.txt'));
+});
+
+test('a run where nothing could be done exits non-zero', async () => {
+  const d = solo(); mkdirSync(join(d, '.claude'), { recursive: true });
+  writeFileSync(join(d, '.claude/ccs-run.json'), JSON.stringify({ prepare: 'false' })); commitAll(d, 'bad prepare');
+  assert.equal((await run(d, 'r1').done).code, 1);
+  assert.equal((await run(solo(), 'r1', { FAKE_BEHAVIOR: '{"T001":["limit"]}' }).done).code, 1);
+});
+
+test('ordinary code is not taken for a focused test', async () => {
+  const d = solo(); const base = g(d, 'rev-parse', 'HEAD');
+  mkdirSync(join(d, 'tests')); writeFileSync(join(d, 'tests/test_model.py'), 'model.fit(X, y)\n'); commitAll(d, 'py');
+  assert.deepEqual(await testSettingChanges(d, base, await changedFiles(d, base)), []);
+});
+
+test('a project Dockerfile must live where a change to it is held for a person', () => {
+  const d = solo(); mkdirSync(join(d, '.claude'), { recursive: true }); mkdirSync(join(d, 'docker'));
+  writeFileSync(join(d, 'docker/Dockerfile'), 'FROM x\n');
+  writeFileSync(join(d, '.claude/ccs-run.json'), JSON.stringify({ container: { dockerfile: 'docker/Dockerfile' } }));
+  const r = spawnSync('node', ['-e', `import('${join(root, 'plugins/ccs-core/bin/ccs-contain.mjs')}').then(m => m.projectSettings(process.argv[1]))`, d], { encoding: 'utf8' });
+  assert.match(r.stderr, /under \.claude/);
 });

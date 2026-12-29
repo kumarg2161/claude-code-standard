@@ -68,10 +68,68 @@ has '^(env|printenv|set)([[:space:]]|$)' "$LC" && has '(secret|token|key|pass|cr
 SECRET_PATHS='(\.ssh/|\.aws/|\.gnupg/|\.kube/|\.docker/config|\.npmrc|\.netrc|\.pypirc|/secrets?/|\.env($|[^a-z])|\.pem($|[^a-z])|\.p12($|[^a-z])|\.pfx($|[^a-z])|credentials|terraform\.tfstate|id_rsa|id_ed25519|id_ecdsa|keystore|mnemonic|seed[-_.]?phrase)'
 READERS='^(cat|bat|less|more|head|tail|strings|xxd|od|hexdump|base64|nl|awk|sed|cp|scp|rsync|tar|zip|openssl)([[:space:]]|$)'
 
+# Deleting installed or generated folders inside the project is routine: every target must be one, by a plain path.
+only_build_output() {
+  local w n=0 ok='^(\./)?([A-Za-z0-9_@-][A-Za-z0-9_@.-]*/)*(node_modules|dist|coverage)/?$'
+  set -f
+  for w in ${1#rm}; do
+    case "$w" in -*) continue ;; esac
+    if [[ "$w" == *..* ]] || ! [[ "$w" =~ $ok ]]; then set +f; return 1; fi
+    n=$((n+1))
+  done
+  set +f
+  [ "$n" -gt 0 ]
+}
+
+# A plain curl to one server on this machine sends nothing out. Anything not recognised here is refused: no
+# variables or substitutions, only the flags listed, and exactly one address, which must be local.
+only_local() {
+  case "$COMMAND" in *'$'*|*'`'*|*\\$'\n'*) return 1 ;; esac
+  local words w skip=0 urls=0 first=1
+  local url='^(https?://)?(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?([/?][^@]*)?$'
+  words=$(printf '%s' "$1" | sed -E "s/[0-9]?>&[0-9]//g; s/[0-9]?>>?[[:space:]]*[^[:space:]]+//g;
+    s#[\"']((https?://)?(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?([/?][^\"' ]*)?)[\"']#\1#g; s/'[^']*'/Q/g; s/\"[^\"]*\"/Q/g")
+  set -f
+  for w in $words; do
+    if [ "$first" = 1 ]; then first=0; [ "$w" = curl ] || { set +f; return 1; }; continue; fi
+    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    case "$w" in
+      -X|--request|-H|--header|-d|--data|--data-raw|--data-binary|--data-urlencode|--json|-F|--form|-m|--max-time|--retry) skip=1 ;;
+      --silent|--show-error|--fail|--include|--verbose|--head) ;;
+      -*)
+        if [[ "$w" =~ ^-[sSfivI]*[XHdm]$ ]]; then skip=1
+        elif ! [[ "$w" =~ ^-([sSfivI]+|[sSfivI]*X[A-Z]+)$ ]]; then set +f; return 1; fi ;;
+      *) if [[ "$w" =~ $url ]]; then urls=$((urls+1)); else set +f; return 1; fi ;;
+    esac
+  done
+  set +f
+  [ "$urls" = 1 ]
+}
+
+# $1 = scanner mode, $2 = what was scanned, rest = arguments for history mode.
+scan_or_deny() {
+  local mode="$1" what="$2" out
+  shift 2
+  local scan="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/hooks/scan-secrets.sh"
+  [ -x "$scan" ] || return 0
+  out=$(cd "${TARGET:-.}" 2>/dev/null; "$scan" "$mode" "$@" 2>&1) && return 0
+  deny "Potential secret in $what (if a line is a false positive, add 'pragma: allowlist secret' to it):${out:+ $out}"
+}
+
 # --------------------------------------------------------------- per segment
 SEGMENTS=$(printf '%s' "$COMMAND" | sed -E 's/(\&\&|\|\||;|\|)/\n/g')
 
+# Where a later git command runs: after `cd dir`, or with `git -C dir`.
+CD_DIR=""
+FORCED=$(printf '%s' "$SEGMENTS" | grep -E '(^|[[:space:]])git[[:space:]].*(add|stage)[[:space:]].*(-[a-zA-Z]*f([[:space:]]|$|[a-zA-Z])|--force)' | sed -E 's/^.*[[:space:]](add|stage)[[:space:]]+//' | tr ' ' '\n' | grep -v '^-' | tr -d "\"'" | tr '\n' ' ')
+
 while IFS= read -r RAW; do
+  case "$(printf '%s' "$RAW" | sed -E 's/^[[:space:]]+//')" in
+    cd\ *) CD_DIR=$(printf '%s' "$RAW" | sed -E 's/^[[:space:]]*cd[[:space:]]+//; s/[[:space:]]+$//' | tr -d "\"'") ;;
+  esac
+  TARGET=$(printf '%s' "$RAW" | sed -nE 's/^.*git[[:space:]]+-C[[:space:]]+([^[:space:]]+).*$/\1/p' | tr -d "\"'")
+  [ -n "$TARGET" ] || TARGET="$CD_DIR"
+  [ -n "$TARGET" ] && [ ! -d "$TARGET" ] && TARGET=""
   seg=$(printf '%s' "$RAW" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
   [ -z "$seg" ] && continue
   # `git -C dir push`, `command git push` and `/usr/bin/git push` are the same command as `git push`.
@@ -83,7 +141,7 @@ while IFS= read -r RAW; do
     deny "sudo/su is not allowed. Run privileged commands yourself."
 
   # ---- recursive delete (any form: -rf, -r -f, --recursive, -R)
-  if has '^rm([[:space:]]|$)' "$s"; then
+  if has '^rm([[:space:]]|$)' "$s" && ! only_build_output "$seg"; then
     has '(^|[[:space:]])-[a-z]*[rR][a-z]*([[:space:]]|$)|--recursive' "$seg" &&
       deny "Recursive rm is not allowed. Delete directory trees yourself."
   fi
@@ -96,7 +154,7 @@ while IFS= read -r RAW; do
   has '^truncate[[:space:]].*-s[[:space:]]*0' "$s" && deny "truncate -s 0 is not allowed."
 
   # ---- reading secrets
-  if has "$READERS" "$s" && has "$SECRET_PATHS" "$s"; then
+  if has "$READERS" "$s" && has "$SECRET_PATHS" "$(printf '%s' "$s" | sed -E 's/\.env\.(example|sample|template)([^a-z0-9_.-]|$)/\2/g')"; then
     deny "Reading credential/key material is not allowed. Report the path, not the contents."
   fi
   # Executing a script out of a temp dir: the second half of the
@@ -164,19 +222,34 @@ while IFS= read -r RAW; do
     ask "Executing a package that is not in your lockfile."
 
   # ---- outbound data transfer
-  if has '^(curl|wget|http|httpie)([[:space:]]|$)' "$s"; then
+  if has '^(curl|wget|http|httpie)([[:space:]]|$)' "$s" && ! only_local "$seg"; then
     has '(-X[[:space:]]*(POST|PUT|PATCH|DELETE)|--request[[:space:]]*(POST|PUT|PATCH|DELETE)|--data|--post-data|--post-file|(^|[[:space:]])-d([[:space:]]|=|'"'"'|")|(^|[[:space:]])-F([[:space:]]|=)|--form|(^|[[:space:]])-T([[:space:]]|=)|--upload-file)' "$seg" &&
       deny "Outbound data transfer is not allowed."
   fi
 
   # ---- secret scan before a commit is created (the actual moment of risk)
-  if has '^git[[:space:]]+commit' "$s"; then
-    scan="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/hooks/scan-secrets.sh"
-    if [ -x "$scan" ]; then
-      if out=$("$scan" staged 2>&1); then :; else
-        deny "Potential secret in staged changes (if a line is a false positive, add 'pragma: allowlist secret' to it):${out:+ $out}"
-      fi
-    fi
+  # This hook runs before the command does, so a command that also stages is judged on everything it could take.
+  if has '^git[[:space:]]+commit([[:space:]]|$)' "$s"; then
+    mode=staged
+    has '(^|[;&|])[[:space:]]*git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+(add|stage)([[:space:]]|$)' "$LC" && mode=pending
+    # Without quoted text and option values, what is left is flags and paths.
+    bare=$(printf '%s' "$seg" | sed -E "s/\"[^\"]*\"//g; s/'[^']*'//g; s/^git[[:space:]]+commit//; s/(^|[[:space:]])(-[a-zA-Z]*[mFCc]|--message|--file|--author|--date)([[:space:]]+|=)[^[:space:]-][^[:space:]]*/ \2 /g")
+    printf '%s' "$bare" | grep -qE '(^|[[:space:]])(-[a-zA-Z]*a[a-zA-Z]*|--all)([[:space:]=]|$)' && mode=pending
+    printf '%s' "$bare" | grep -qE '(^|[[:space:]])[^-[:space:]<>&0-9][^[:space:]]*' && mode=pending
+    export SCAN_FORCED="$FORCED"
+    scan_or_deny "$mode" "what this commit would take"
+  fi
+
+  if has '^git[[:space:]]+push([[:space:]]|$)' "$s" && git -C "${TARGET:-.}" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    refs=HEAD
+    set -f
+    for w in $seg; do
+      w="${w#+}"; w="${w%%:*}"; w="${w#refs/heads/}"
+      [ -n "$w" ] && git -C "${TARGET:-.}" show-ref -q --verify "refs/heads/$w" 2>/dev/null && refs="$refs $w"
+    done
+    set +f
+    # shellcheck disable=SC2086
+    scan_or_deny history "commits not yet on a remote" $refs --not --remotes
   fi
 done <<<"$SEGMENTS"
 

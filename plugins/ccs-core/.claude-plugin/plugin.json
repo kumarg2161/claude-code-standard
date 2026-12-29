@@ -1,6 +1,6 @@
 {
   "name": "ccs-core",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "One-command spec-driven workflow for features and small fixes, autonomous time-boxed runs with independent review, one batched PR you raise, HTML status reports, and safety hooks.",
   "author": {
     "name": "Ganesh Kumar S"

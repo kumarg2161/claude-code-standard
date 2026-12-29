@@ -19,6 +19,9 @@ import { takeLock } from './lib/lock.mjs';
 import { findPlugins, pluginName } from './lib/plugins.mjs';
 import * as G from './lib/git.mjs';
 import { reviewOnce, parseVerdict } from './lib/review.mjs';
+import { costOf, overBudget } from './lib/cost.mjs';
+import { syncBatch } from './lib/sync.mjs';
+import { get as httpGet, Agent as HttpAgent } from 'node:http';
 import { writeReport } from './ccs-report.mjs';
 import { readLedger } from './lib/ledger.mjs';
 
@@ -105,14 +108,15 @@ async function main() {
 
   const until = parseUntil(cfg.until);
   const ver = await run(cfg.claudeBin, ['--version'], { timeoutMs: 15000, graceMs: 1000 });
-  const st = { aborted: null, spent: 0, stop: null, consecutiveFails: 0, finalized: false, status: 'complete' };
+  const st = { aborted: null, spent: 0, stop: null, consecutiveFails: 0, done: 0, failed: 0, finalized: false, status: 'complete' };
   cfg.codexAvailable = cfg.reviewer !== 'claude' && (await run(cfg.codexBin, ['--version'], { timeoutMs: 8000, graceMs: 500 })).code === 0;
   cfg.reviewTimeoutMs = 30 * 60e3;
 
   const override = readOverride(repo);
   const pass = [...override.passEnv, ...(process.env.CCS_PASS_ENV || '').split(',').filter(Boolean)];
   const forGate = scrubEnv(process.env, { pass });
-  cfg.gateEnv = forGate.env;
+  cfg.prepare = override.prepare; // e.g. code generation a fresh checkout needs before tests
+  cfg.gateEnv = { CI: '1', ...forGate.env }; // test runners then refuse .only and do not watch
   // Lockfile installs may need registry tokens, but package scripts have no business with the model credential.
   cfg.installEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ANTHROPIC_|CLAUDE_CODE_OAUTH)/.test(k)));
   cfg.modelEnv = scrubEnv(process.env, { pass, who: 'model' }).env;
@@ -182,6 +186,11 @@ async function main() {
     for (const f of cyclic) L.add('feature_skipped', { feature: f, reason: 'its "Depends on" line is part of a cycle' });
     if (!order.length) { st.stop = 'nothing-to-do'; console.log('No APPROVED features to run on', base); }
 
+    if (order.length && !cfg.dryRun && !cfg.newBatch && !process.env.CCS_CONTAINER) { // a contained run is synced by the host before it starts
+      const s = await syncBatch(repo);
+      if (s.message) console.log(s.message);
+      if (!s.ok && !s.offline) throw new Error(s.message);
+    }
     const batch = order.length ? await prepareBatch({ cfg, repo, base, L }) : null;
     const pluginDirs = await findPlugins({ core: PLUGIN, extra: cfg.pluginDirs, auto: cfg.autoPluginDirs, claudeBin: cfg.claudeBin, repo });
     L.add('plugins', { loaded: pluginDirs.map(pluginName) });
@@ -209,9 +218,11 @@ async function main() {
   } finally {
     st.stop = st.stop || shouldStop();
     if (['budget', 'time', 'consecutive-failures', 'outage', 'account'].includes(st.stop)) st.status = 'stopped';
+    // A night where nothing worked must not look like a good one to whatever started it.
+    if (st.failed && !st.done && !st.aborted) st.status = 'failed';
     finalize();
   }
-  process.exit(st.status === 'failed' ? 1 : st.aborted ? 130 : 0);
+  process.exit(st.aborted ? 130 : st.status === 'failed' || (st.stop === 'account' && !st.done) ? 1 : 0);
 }
 
 // ------------------------------------------------------------------ batch
@@ -248,7 +259,7 @@ async function prepareBatch({ cfg, repo, base, L }) {
     const failed = await mergeRef(wt, base);
     if (failed) throw new Error(`${base} conflicts with the batch branch ${branch} (${failed}). Merge it by hand in ${wt}, or start over with --new-batch.`);
   }
-  const batch = { branch, ref: branch, wt, state: { branch, base, leftOut: cont ? state.leftOut || {} : {} } };
+  const batch = { branch, ref: branch, wt, state: { branch, base, leftOut: cont ? state.leftOut || {} : {}, ranges: cont ? state.ranges || {} : {}, removed: cont ? state.removed || [] : [] } };
   writeState(repo, batch.state);
   L.add('batch', { branch, continued: !!cont });
   return batch;
@@ -293,7 +304,7 @@ const tick = (text, id) => text.replace(new RegExp(`^- \\[ \\] ${id}\\b`, 'm'), 
 // Optional project extension, read from the main checkout: { "allow": [], "deny": [], "passEnv": [] }
 function readOverride(repo) {
   let o = {}; try { o = JSON.parse(rd(join(repo, '.claude/ccs-run.json')) || '{}') || {}; } catch { /* ignore bad file */ }
-  return { allow: o.allow || [], deny: o.deny || [], passEnv: o.passEnv || [] };
+  return { allow: o.allow || [], deny: o.deny || [], passEnv: o.passEnv || [], prepare: [o.prepare || []].flat() };
 }
 
 function writeRunSettings(override, runDir) {
@@ -380,7 +391,12 @@ async function runFeature(ctx) {
       }
     }
     const badInstall = cfg.install && await installDeps(wt, runDir, feature, cfg.installEnv, L);
-    if (badInstall) throw Object.assign(new Error(`dependency install failed in ${badInstall} (see logs); fix the lockfile or pass --no-install`), { leaveOut: true });
+    if (badInstall) throw Object.assign(new Error(`dependency install failed in ${badInstall.dir} (see logs); ${badInstall.blocked ? 'it looks like a blocked host: add it under "egress" in .claude/ccs-run.json' : 'fix the lockfile or pass --no-install'}`), { leaveOut: true });
+    const unprepared = await prepare(cfg, wt, runDir, feature);
+    await reportBlocked(feature, L);
+    // With no work yet, this is the project's setup and nothing can be built on it.
+    if (unprepared && !exists) throw Object.assign(new Error(unprepared), { leaveOut: true });
+    if (unprepared) await G.resetHard(wt, await G.head(wt));
 
     const failedOrBlocked = new Set();
     let ranTasks = false;
@@ -392,8 +408,8 @@ async function runFeature(ctx) {
       const res = await runTask({ ...ctx, wt, branch, task: next });
       if (res.status === 'NOT-RUN') break; // stop condition hit before any attempt: leave it NOT-STARTED
       ranTasks = true;
-      if (res.status === 'DONE') { st.consecutiveFails = 0; await markDone(wt, tasksRel, next.id); }
-      else { failedOrBlocked.add(next.id); if (res.status === 'FAILED') st.consecutiveFails++; }
+      if (res.status === 'DONE') { st.done++; st.consecutiveFails = 0; await markDone(wt, tasksRel, next.id); }
+      else { failedOrBlocked.add(next.id); if (res.status === 'FAILED') { st.failed++; st.consecutiveFails++; } }
     }
 
     // ---- everything that did not run, with the reason
@@ -420,6 +436,7 @@ async function runFeature(ctx) {
     await finishFeature({ ...ctx, wt, branch, ranTasks, unfinished, failedCount: failedOrBlocked.size, stopWhy });
   } catch (e) {
     L.add('error', { where: 'feature', feature, message: e.message });
+    st.failed++;
     if (e.leaveOut) st.consecutiveFails++; // a repository that rejects commits or installs will do so for every feature
     if (!cfg.dryRun) recordOutcome(repo, batch, feature, e.leaveOut ? e.message : `error: ${e.message}`);
     L.add('feature_end', { feature, status: e.leaveOut ? 'LEFT-OUT' : 'ERROR', reason: e.leaveOut ? e.message : null, error: e.message });
@@ -435,9 +452,44 @@ async function installDeps(wt, runDir, feature, env, L) {
     if (r.spawnError) { // the tool is not here: its tests will say whether that matters
       L.add('install_skipped', { feature, dir: p.dir, reason: `${p.cmd} is not installed` });
       console.log(`[${feature}] skipped install in ${p.dir}: ${p.cmd} is not installed`);
-    } else if (r.code !== 0) return p.dir;
+    } else if (r.code !== 0) {
+      await reportBlocked(feature, L);
+      return { dir: p.dir, blocked: /\b403\b|host not allowed|ENOTFOUND|EAI_AGAIN|ECONNREFUSED/.test(r.stdout + r.stderr) };
+    }
   }
   return null;
+}
+
+// Returns why it failed, or null. A failure after work exists is reported by the gate, so a fix session or the
+// MEDIUM rollback can deal with it.
+async function prepare(cfg, wt, runDir, feature) {
+  mkdirSync(join(runDir, 'logs', feature), { recursive: true });
+  const log = gateLog(runDir, feature, { dir: '.', kind: 'prepare' });
+  for (const cmd of cfg.prepare) {
+    const r = await run('sh', ['-c', cmd], { cwd: wt, baseEnv: cfg.gateEnv, timeoutMs: 15 * 60e3, graceMs: 5000 });
+    writeFileSync(log, `$ ${cmd}\n${r.stdout}\n${r.stderr}`);
+    if (r.code !== 0) return `prepare command "${cmd}" failed: ${tail(r.stderr || r.stdout, 3)}`;
+  }
+  const left = cfg.prepare.length ? await G.dirtyFiles(wt) : [];
+  if (!left.length) return null;
+  const why = `prepare left files that git does not ignore (${left.slice(0, 3).join('; ')}): add them to .gitignore`;
+  writeFileSync(log, why);
+  return why;
+}
+
+// In a container the proxy knows which hosts it turned away; say so while it can still be tied to a step.
+async function reportBlocked(feature, L) {
+  const at = process.env.CCS_PROXY;
+  if (!at) return;
+  const hosts = await new Promise(done => {
+    const q = httpGet(`${at}/_ccs/denied`, { agent: new HttpAgent(), timeout: 3000 }, res => {
+      let body = ''; res.on('data', x => body += x); res.on('end', () => { try { done(JSON.parse(body)); } catch { done([]); } });
+    });
+    q.on('error', () => done([])); q.on('timeout', () => { q.destroy(); done([]); });
+  });
+  if (!hosts.length) return;
+  L.add('blocked_hosts', { feature, hosts });
+  console.log(`[${feature}] blocked connections so far: ${hosts.join(', ')} (add under "egress" in .claude/ccs-run.json if needed)`);
 }
 
 async function markDone(wt, tasksRel, id) {
@@ -455,13 +507,17 @@ async function runTask(ctx) {
   const logs = join(runDir, 'logs', feature); mkdirSync(logs, { recursive: true });
   let retryNote = null, last = { status: 'NOT-RUN' }, ran = 0;
   const startHead = await G.head(wt);
-  // Keep evidence from a task that did not land, then give the next task a clean tree.
-  const discard = async () => {
+  // Keep the code and notes of an attempt that did not land, before the tree is reset.
+  const keep = async attempt => {
+    await G.git(wt, ['add', '-A']);
+    let patch = (await G.git(wt, ['diff', '--cached', '--binary', '--no-ext-diff', startHead])).stdout;
+    for (const [k, v] of Object.entries(cfg.modelEnv)) if (/^(ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN)$/.test(k) && v.length >= 12) patch = patch.split(v).join('[credential removed]');
+    if (patch.trim()) writeFileSync(join(logs, `${task.id}.attempt${attempt}.patch`), patch);
     const src = join(wt, taskRel);
     if (existsSync(src)) { const dst = join(logs, `${task.id}.artifacts`); mkdirSync(dst, { recursive: true });
       for (const f of readdirSync(src)) { try { copyFileSync(join(src, f), join(dst, f)); } catch { /* subdir */ } } }
-    await G.resetHard(wt, startHead);
   };
+  const discard = () => G.resetHard(wt, startHead);
 
   for (let attempt = 1; attempt <= cfg.maxAttempts; attempt++) {
     if (shouldStop()) break;
@@ -483,8 +539,9 @@ async function runTask(ctx) {
     writeFileSync(join(logs, `${task.id}.attempt${attempt}.json`), r.stdout);
     if (r.stderr.trim()) writeFileSync(join(logs, `${task.id}.attempt${attempt}.err`), r.stderr);
 
-    let cost = 0, resultText = '', isError = false;
-    try { const j = JSON.parse(r.stdout); cost = Number(j.total_cost_usd) || 0; resultText = String(j.result || ''); isError = !!j.is_error; } catch { resultText = r.stdout; }
+    const cost = costOf(r, slice);
+    let resultText = '', isError = false;
+    try { const j = JSON.parse(r.stdout); resultText = String(j.result || ''); isError = !!j.is_error; } catch { resultText = r.stdout; }
     const verdict = readVerdict(join(wt, taskRel, '04-verification.md'));
     const blocked = rd(join(wt, taskRel, 'BLOCKED.md')).trim();
     const headNow = await G.head(wt);
@@ -514,12 +571,13 @@ async function runTask(ctx) {
     console.log(`[${feature}] ${task.id} attempt ${attempt}: ${status}${verdict ? ` (${verdict})` : ''}  $${cost.toFixed(2)}  total $${st.spent.toFixed(2)}`);
 
     if (status === 'DONE') return last;
+    await keep(attempt);
     if (status === 'BLOCKED') { await discard(); return last; }
     // retry: keep the evidence, then restore a clean tree so the next session starts fresh
     retryNote = `Previous attempt ${attempt} of ${task.id} failed.\n\n${error}\n\nStart from the code as committed (the working tree was reset). Fix the cause; do not weaken an acceptance criterion.\n`;
     writeFileSync(join(logs, `${task.id}.attempt${attempt}.failure.md`), retryNote);
     await G.resetHard(wt, preHead);
-    if (r.timedOut) break; // a timeout will likely repeat; do not burn the budget
+    if (r.timedOut || overBudget(r.stdout)) break; // the same limit would be hit again; do not burn the budget
   }
   if (last.status !== 'DONE') await discard();
   return ran ? last : { status: 'NOT-RUN' };
@@ -559,7 +617,7 @@ function gateFindings(runDir, feature, gate) {
 const touchesReview = async (wt, from, feature) => !!(await G.gitOut(wt, ['log', '--format=%H', `${from}..HEAD`, '--', `specs/${feature}/review`]));
 
 // A saved review still counts when no task ran and the review commit is still the tip of the branch.
-async function priorReview(wt, feature) {
+async function priorReview(wt, feature, batch) {
   const head = await G.head(wt);
   if (!head || (await G.gitOut(wt, ['log', '-1', '--format=%H', '--', `specs/${feature}/review`])) !== head) return null;
   const files = (await G.gitOut(wt, ['show', '--name-only', '--format=', head, '--', `specs/${feature}/review`]) || '').split('\n').filter(Boolean);
@@ -567,15 +625,17 @@ async function priorReview(wt, feature) {
   const text = artifact ? rd(join(wt, artifact)) : '';
   const parsed = parseVerdict(text);
   if (parsed.claimed === 'UNPARSEABLE') return null;
-  return { ...parsed, artifact, round: Number((artifact.match(/round(\d+)/) || [])[1] || 1), reviewer: (text.match(/reviewer: (\w+)/) || [])[1] || 'unknown' };
+  if (!text.includes(`batch: ${batch};`)) return null; // made for another batch, which may have been rejected
+  return { ...parsed, artifact, text, round: Number((artifact.match(/round(\d+)/) || [])[1] || 1), reviewer: (text.match(/reviewer: (\w+)/) || [])[1] || 'unknown' };
 }
 
 // ------------------------------------------------------------------ review -> fix -> batch
 async function finishFeature(ctx) {
   const { cfg, repo, base, batch, feature, wt, branch, L, st, runDir, unfinished, failedCount, stopWhy, settingsFile, pluginDirs } = ctx;
   const gateNow = async () => {
+    const unprepared = await prepare(cfg, wt, runDir, feature);
     const before = await G.head(wt);
-    const g = await runGate({ cfg, wt, base, runDir, feature });
+    const g = unprepared ? { ok: false, altered: [], rows: [{ dir: '.', kind: 'prepare', exit: 1 }] } : await runGate({ cfg, wt, base, runDir, feature });
     if ((await G.dirtyFiles(wt)).length) await G.resetHard(wt, before); // snapshots, reports, `lint --fix`
     L.add('gate', { feature, ok: g.ok, rows: g.rows, altered: g.altered }); return g;
   };
@@ -584,8 +644,10 @@ async function finishFeature(ctx) {
   // A feature that cannot join the batch whatever a reviewer says gets no paid sessions.
   const hopeless = () => failedCount > 0 || unfinished > 0 || gate.altered.length > 0 || ['time', 'outage', 'account'].includes(ctx.shouldStop());
   const open = list => (list || []).map(({ id, severity, location, issue }) => ({ id, severity, location, issue }));
-  const prior = ctx.ranTasks ? null : await priorReview(wt, feature);
-  const reused = prior && gate.ok; // an old verdict says nothing useful while the gate is red
+  const prior = ctx.ranTasks ? null : await priorReview(wt, feature, batch.branch);
+  const reused = prior && gate.ok && prior.verdict === 'APPROVED'; // an old verdict says nothing useful while the gate is red
+  // A review that asked for changes and was never acted on (budget, time, outage) goes straight to a fix session.
+  let carried = prior && prior.verdict === 'CHANGES-REQUIRED' ? prior : null;
   if (reused) {
     verdict = prior.verdict;
     L.add('review', { feature, round: prior.round, reviewer: prior.reviewer, verdict, counts: prior.counts, findings: open(prior.findings), costUsd: 0, artifact: prior.artifact, note: 'reused: nothing changed since the last review' });
@@ -594,10 +656,10 @@ async function finishFeature(ctx) {
   const notes = []; // what fix sessions declined or could not decide
   // One review by a fresh session, recorded and committed. null when the model could not be reached.
   const reviewNow = async round => {
-    const rv = await ctx.patiently(`${feature} review`, () => reviewOnce({ wt, feature, base, round, runDir, notes, checks: gate.rows, cfg: { ...cfg, reviewBudget: Math.min(cfg.reviewBudget, cfg.budget - st.spent - 0.1) }, pluginRoot: PLUGIN }));
+    const rv = await ctx.patiently(`${feature} review`, () => reviewOnce({ wt, feature, base, round, runDir, notes, batch: batch.branch, checks: gate.rows, cfg: { ...cfg, reviewBudget: Math.min(cfg.reviewBudget, cfg.budget - st.spent - 0.1) }, pluginRoot: PLUGIN }));
     if (rv.outage) return null;
     st.spent += rv.costUsd;
-    L.add('review', { feature, round, reviewer: rv.reviewer, verdict: rv.verdict, counts: rv.counts, findings: open(rv.findings), costUsd: rv.costUsd, artifact: rv.artifact, note: rv.note });
+    L.add('review', { feature, round, reviewer: rv.reviewer, model: rv.model, verdict: rv.verdict, counts: rv.counts, findings: open(rv.findings), costUsd: rv.costUsd, artifact: rv.artifact, note: rv.note });
     await commit(wt, [`specs/${feature}/review`], `docs(review): independent review round ${round} (${rv.reviewer})`);
     return rv;
   };
@@ -616,7 +678,7 @@ async function finishFeature(ctx) {
       const note = { kind, id, round: n, text: text.slice(0, 500) };
       notes.push(note); L.add('fix_note', { feature, ...note });
     }
-    let cost = 0; try { cost = Number(JSON.parse(r.stdout).total_cost_usd) || 0; } catch { /* */ }
+    const cost = costOf(r, slice);
     st.spent += cost; L.add('fix', { feature, round: n, cause, costUsd: cost, exitCode: r.code });
     mkdirSync(join(runDir, 'logs', feature), { recursive: true });
     writeFileSync(join(runDir, 'logs', feature, `fix-r${n}.json`), r.stdout);
@@ -626,12 +688,14 @@ async function finishFeature(ctx) {
   };
 
   // gate red -> fix; gate green -> review; review asks for changes -> fix. At most --review-rounds fixes in all.
-  let last = null, fixes = 0, round = 1;
+  let last = null, fixes = 0, round = prior ? prior.round + 1 : 1;
   while (!reused && !st.aborted && !hopeless()) {
     let findings, cause;
     if (!gate.ok) {
       if (!gate.rows.some(x => Number.isInteger(x.exit) && x.exit !== 0)) break; // no check to run: nothing a fix session can repair
       cause = 'gate'; findings = gateFindings(runDir, feature, gate);
+    } else if (carried) {
+      verdict = carried.verdict; cause = 'review'; findings = carried.text; carried = null;
     } else {
       if (st.spent >= cfg.budget - 0.5) { st.stop = st.stop || 'budget'; break; }
       const rv = await reviewNow(round);
@@ -684,8 +748,13 @@ async function finishFeature(ctx) {
   if (reasons.length && stopWhy) reasons.push(`run stopped: ${stopWhy}`);
 
   if (!reasons.length && !st.aborted) {
+    const before = await G.head(batch.wt);
     const r = await G.git(batch.wt, ['merge', '--ff-only', '-q', branch]);
     if (r.code !== 0) reasons.push(`could not add to the batch: ${tail(r.stderr, 3)}`);
+    else {
+      const after = await G.head(batch.wt);
+      if (after !== before) (batch.state.ranges[feature] ||= []).push([before, after]);
+    }
   } else if (st.aborted) reasons.push(`run aborted (${st.aborted})`);
   const reason = reasons.join('; ') || null;
   recordOutcome(repo, batch, feature, reason);

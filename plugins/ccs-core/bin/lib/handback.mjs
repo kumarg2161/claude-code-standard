@@ -10,6 +10,17 @@ export async function refsUnder(repo, prefix) {
   return new Map(out.split('\n').filter(Boolean).map(l => l.split(' ')));
 }
 
+// ccs/* branches a person has checked out: a run's work could not be applied to them.
+export async function foreignCheckouts(repo) {
+  const out = [];
+  let wt = null;
+  for (const l of (await G.gitOut(repo, ['worktree', 'list', '--porcelain']) || '').split('\n')) {
+    if (l.startsWith('worktree ')) wt = l.slice(9);
+    if (l.startsWith('branch refs/heads/ccs/') && !resolve(wt).includes(join('.ccs', 'worktrees'))) out.push({ branch: l.slice(18), wt });
+  }
+  return out;
+}
+
 // `sent` is what each branch pointed at when the run started. A branch changed here meanwhile is not overwritten.
 export async function importBranches(repo, bundle, sent, runId, secrets = []) {
   const inbox = `refs/ccs-incoming/${runId}`;
@@ -27,7 +38,11 @@ export async function importBranches(repo, bundle, sent, runId, secrets = []) {
     if (!REF.test(name)) continue;
     const now = (await refsUnder(repo, name)).get(name);
     if (now === sha) { await G.git(repo, ['update-ref', '-d', ref]); continue; }
-    if (await mentions(repo, ref, now, secrets)) { held.push({ branch: name.slice(11), incoming: ref }); continue; }
+    if (await mentions(repo, ref, now, secrets)) { // kept apart: these must never be offered for merging
+      const quarantine = ref.replace('refs/ccs-incoming/', 'refs/ccs-held/');
+      await G.git(repo, ['update-ref', quarantine, sha]); await G.git(repo, ['update-ref', '-d', ref]);
+      held.push({ branch: name.slice(11), incoming: quarantine }); continue;
+    }
     let free = !checkedOut.has(name);
     // a clean worktree an earlier host run left behind can simply go
     if (!free && resolve(checkedOut.get(name)).includes(join('.ccs', 'worktrees')) && !(await G.dirtyFiles(checkedOut.get(name))).length)
@@ -72,6 +87,9 @@ export function importState(file, repo, base) {
   if (!/^ccs\/batch-[\w.-]+$/.test(s?.branch || '') || s.base !== base) return false;
   const leftOut = Object.fromEntries(Object.entries(s.leftOut || {}).filter(([k, v]) => /^[\w.-]+$/.test(k) && typeof v === 'string'));
   mkdirSync(join(repo, '.ccs'), { recursive: true });
-  writeFileSync(join(repo, '.ccs', 'batch.json'), JSON.stringify({ branch: s.branch, base, leftOut }, null, 2));
+  const sha = x => /^[0-9a-f]{40,64}$/.test(x);
+  const ranges = Object.fromEntries(Object.entries(s.ranges || {}).filter(([k, v]) => /^[\w.-]+$/.test(k) && Array.isArray(v))
+    .map(([k, v]) => [k, v.filter(r => Array.isArray(r) && r.length === 2 && r.every(sha))]));
+  writeFileSync(join(repo, '.ccs', 'batch.json'), JSON.stringify({ branch: s.branch, base, leftOut, ranges, removed: [s.removed || []].flat().filter(x => typeof x === 'string' && /^[\w.-]+$/.test(x)) }, null, 2));
   return true;
 }

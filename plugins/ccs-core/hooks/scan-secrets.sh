@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Shared secret scanner. Used by two hooks:
 #   PreToolUse Bash(git commit*) -> scan-secrets.sh staged    (before the commit)
-#   Stop                         -> scan-secrets.sh worktree  (safety net)
+#   ...when the command also stages -> scan-secrets.sh pending
+#   PreToolUse Bash(git push*)    -> scan-secrets.sh history HEAD --not --remotes
+#   Stop                          -> scan-secrets.sh worktree  (safety net)
 #
-# Usage: scan-secrets.sh [staged|worktree|history <from>..<to>]
+# Usage: scan-secrets.sh [staged|pending|worktree|history <rev-list arguments>]
+#   pending: lines added since HEAD, staged or not, plus untracked files (what `git add -A && git commit` would take).
 #   history: every line any commit in the range added, so a secret removed later is still found (used before a push).
 # Exit 0 = clean. Exit 1 = findings printed to stdout as "path:line: rule".
 #
@@ -19,16 +22,17 @@ cd "$ROOT" || exit 0
 
 # v1 used `git diff --name-only HEAD`, which sees zero untracked files — the
 # single most likely place a new secret lands. Include them here.
-RANGE="${2:-}"
+RANGE=("${2:-}"); [ "$#" -gt 2 ] && RANGE=("${@:2}")
 if [ "$MODE" = "history" ]; then
-  FILES=$(git -c core.quotePath=false log --format= --name-only --diff-filter=ACMR "$RANGE" 2>/dev/null | sort -u) || exit 1
+  FILES=$(git -c core.quotePath=false log --format= --name-only --diff-filter=ACMR "${RANGE[@]}" -- 2>/dev/null | sort -u) || exit 1
 elif [ "$MODE" = "staged" ]; then
   FILES=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null)
 else
   FILES=$( { git diff --name-only --diff-filter=ACMR HEAD 2>/dev/null
              git ls-files --others --exclude-standard 2>/dev/null; } | sort -u)
 fi
-[ -z "$FILES" ] && exit 0
+# pending mode lists its own files further down: an ignored file added with -f is in none of the lists above
+[ -z "$FILES" ] && [ "$MODE" != "pending" ] && exit 0
 
 # name : case-flag (i = case-insensitive) : soft-flag (1 = apply the placeholder
 # filter) : pattern.  High-confidence token shapes are NOT placeholder-filtered:
@@ -73,11 +77,15 @@ skipped() {
 # Everything to check goes into one file, with "path<TAB>line" at the same position in a second one, so each rule
 # runs once however many files changed.
 added_lines() {
-  if [ "$MODE" = "history" ]; then git -c core.quotePath=false log -p --format= -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR "$RANGE"
+  if [ "$MODE" = "history" ]; then git -c core.quotePath=false log -p --format= -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR "${RANGE[@]}" --
+  elif [ "$MODE" = "pending" ] && git rev-parse -q --verify HEAD >/dev/null; then
+    # both: what is staged may differ from what is in the file now
+    git -c core.quotePath=false diff --cached -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR
+    git -c core.quotePath=false diff HEAD -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR
   else git -c core.quotePath=false diff --cached -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR; fi
 }
 
-if [ "$MODE" = "staged" ] || [ "$MODE" = "history" ]; then
+if [ "$MODE" != "worktree" ]; then
   # A commit is judged on the lines it adds, so an old line cannot block every later commit to its file.
   added_lines 2>/dev/null |
     awk -v text="$TMP/text" -v where="$TMP/where" -v max="$MAX_BYTES" '
@@ -85,7 +93,15 @@ if [ "$MODE" = "staged" ] || [ "$MODE" = "history" ]; then
       !h && /^\+\+\+ /{f=substr($0,7); sub(/\t$/,"",f); next}
       /^@@/{split($3,a,","); n=substr(a[1],2); h=1; next}
       h && /^\+/{size[f]+=length($0); if (size[f]<=max) {print substr($0,2) >> text; print f "\t" n >> where}; n++}'
-else
+fi
+# Whole files: everything changed in worktree mode, and what is not tracked yet in pending mode.
+# SCAN_FORCED: paths given to `git add -f`, which takes ignored files too.
+if [ "$MODE" = "pending" ]; then
+  FILES=$( { git ls-files --others --exclude-standard
+             # shellcheck disable=SC2086
+             [ -n "${SCAN_FORCED:-}" ] && (set -f; git ls-files --others -- $SCAN_FORCED); } 2>/dev/null | sort -u)
+fi
+if [ "$MODE" = "worktree" ] || [ "$MODE" = "pending" ]; then
   while IFS= read -r f; do
     [ -f "$f" ] && ! skipped "$f" || continue
     grep -Iq . "$f" 2>/dev/null || continue
